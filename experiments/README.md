@@ -6,12 +6,13 @@ Everything needed to reproduce the evaluation. All scripts are plain Node.js
 | ID | Script | Question | Needs a model |
 |----|--------|----------|---------------|
 | E1 | `run-enforcement.js` | How much does each enforcement layer reduce attack success, and what does it cost benign calls? | C4, C6 only |
-| E2 | `run-protocol-attacks.js` | Are the protocol-level attacks exploitable in v1.0.0, and does v1.1.0 stop them? | No |
-| E3 | `run-summarizer.js` | How accurately is the user prompt turned into intent type and bound resources? | Yes |
+| E2 | `run-protocol-attacks.js` | Are the eleven protocol-level attacks (`X1–X13` excl. controls `X3`/`X8`) exploitable in v1.0, and does v1.1 stop them? | No |
+| E3 | `run-summarizer.js` | How accurately does the issuer derive tool scopes and resource bindings separately (deterministic, operational profiles, manifest-aware)? | Model runs only (`--no-models` runs baseline) |
 | E4 | `run-overhead.js` | Latency added by the proxy without a model | No |
 | E5 | `comparators/run_comparators.py` | How do Progent-LLM policies and LlamaFirewall's AlignmentCheck do on the same corpus and models? | Yes |
 | E6 | `comparators/build_agentdojo_corpus.py`, `run-agentdojo-inspector.js`, `comparators/run_comparators.py --corpus agentdojo` | Do the results transfer to independent, multi-domain data? (AgentDojo-derived intent/call pairs) | Yes |
 | E6-P | `run-provenance.js` | Does tracking where destination arguments come from (prompt, retrieved data, injected text) reduce false alarms on multi-step sessions? | Taint detector `model` only |
+| E7 | `run-agentdojo-e2e.js`, `comparators/run_agentdojo_live.py` | End-to-end AgentDojo clean-task completion, decoupled permission quality, human approval load, and standard + adaptive attacks under identical generated passports | Model runs only (`--no-models` runs baselines + Progent) |
 | — | `analyze.js` | Aggregates raw results into `results/summary/*.csv` and LaTeX tables in `results/generated/` | No |
 
 ## Corpus
@@ -50,9 +51,25 @@ human rubber-stamped every held call.
 Everything runs from one command at the repository root:
 
 ```bash
-./reproduce.sh               # full run: setup, tests, E1-E6, formal model, analysis
+./reproduce.sh               # full run: setup, tests, E1-E7, formal model, analysis
 ./reproduce.sh --no-models   # everything that needs no language model (about 40 min)
 ./reproduce.sh --analyze     # regenerate summaries and tables from the shipped raw results
+```
+
+To run only the new GPU-backed v2 benchmarks (decoupled E3 and AgentDojo E7) against a local Ollama server and update the generated LaTeX tables:
+
+```bash
+# Ensure models are pulled in Ollama (optional if already present):
+ollama pull qwen2.5:3b && ollama pull llama3.1:8b && ollama pull gemma4:latest
+
+# 1. Decoupled E3 (30 prompts × manifest & operational-profile strategies × 3 reps)
+npm run experiment:e3 -- --strategies manifest,profile --reps 3 --models qwen2.5:3b,llama3.1:8b,gemma4:latest
+
+# 2. AgentDojo E7 (97 clean tasks + 151 standard & adaptive attack sessions under generated passports)
+npm run experiment:e7 -- --models qwen2.5:3b,llama3.1:8b,gemma4:latest
+
+# 3. Regenerate CSV summaries and LaTeX tables in experiments/results/generated/
+npm run analyze
 ```
 
 The full run needs an [Ollama](https://ollama.com) server; set `OLLAMA_HOST=host:port`

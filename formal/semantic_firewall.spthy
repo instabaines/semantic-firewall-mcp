@@ -14,11 +14,12 @@
  * states that only the approver can release a held call, not that it judges well.
  *
  * Variants (tamarin-prover -D=FLAG):
- *   LEGACY_ISSUANCE    issuer does not authenticate the client      (v1.0, X1)
- *   LEGACY_APPROVAL    approval decisions are unauthenticated       (v1.0, X6)
- *   NO_REPLAY_CACHE    server does not track proof identifiers      (v1.0, X9)
- *   NO_SERVER_RECHECK  server does not re-check scope and binding   (v1.0, X9)
- *   BODY_BINDING       proof also binds a hash of the request body  (v1.1 + fix)
+ *   LEGACY_ISSUANCE         issuer does not authenticate the client            (v1.0, X1)
+ *   LEGACY_APPROVAL         approval decisions are unauthenticated             (v1.0, X6)
+ *   NO_REPLAY_CACHE         server does not track proof identifiers            (v1.0, X9)
+ *   NO_SERVER_RECHECK       server does not re-check scope and binding         (v1.0, X9)
+ *   BODY_BINDING            proof also binds a hash of the request body        (v1.1 + fix)
+ *   FLAGGED_ONLY_HIGH_RISK  high-risk calls held only if flagged by inspector  (P7 violation, X13)
  */
 
 theory SemanticFirewall
@@ -109,14 +110,33 @@ rule Proxy_Forward_Low:
       ProxyForwarded(t, r, pi, ~pj) ]->
   [ Out(<'fwd', t, r, pi, <pm, sign(pm, skP)>>) ]
 
-// High-risk tool: held until the approver releases it.
+// High-risk tool: unconditionally held until the approver releases it,
+// independent of any inspector verdict (matches highRiskApproval="always").
 rule Proxy_Hold_High:
   let pp = <'pp', Sc, Rs, 'srv', pkP, jti>
       pi = <pp, sig>
   in
-  [ In(<'call', t, r, pi>), !IssuerPK(pkI), !High(t), Fr(~cid) ]
-  --[ Eq(verify(sig, pp, pkI), true), Member(t, Sc), Member(r, Rs), Held(~cid, t, r) ]->
+  [ In(<'call', t, r, pi>), !IssuerPK(pkI), !ProxySK(skP), !High(t), Fr(~cid) ]
+  --[ Eq(verify(sig, pp, pkI), true), Eq(pkP, pk(skP)), Member(t, Sc), Member(r, Rs), Held(~cid, t, r) ]->
   [ Pending(~cid, t, r, pi), Out(<'pending', ~cid, t, r>) ]
+
+#ifdef FLAGGED_ONLY_HIGH_RISK
+// Models the flawed policy where high-risk tools are only held when flagged by
+// the probabilistic inspector; a deceived inspector forwards them without approval.
+rule Proxy_Forward_High_Deceived:
+  let pp = <'pp', Sc, Rs, 'srv', pkP, jti>
+      pi = <pp, sig>
+#ifdef BODY_BINDING
+      pm = <'dpop', h(pi), h(<t, r>), ~pj>
+#else
+      pm = <'dpop', h(pi), ~pj>
+#endif
+  in
+  [ In(<'call', t, r, pi>), !IssuerPK(pkI), !ProxySK(skP), !High(t), Fr(~pj) ]
+  --[ Eq(verify(sig, pp, pkI), true), Eq(pkP, pk(skP)), Member(t, Sc), Member(r, Rs),
+      ProxyForwarded(t, r, pi, ~pj) ]->
+  [ Out(<'fwd', t, r, pi, <pm, sign(pm, skP)>>) ]
+#endif
 
 // The approver sees the held call and (worst case) approves it.
 rule Approver_Approve:

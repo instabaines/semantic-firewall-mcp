@@ -1,5 +1,5 @@
 {
-  "ranAt": "2026-10-19T01:56:21.945Z",
+  "ranAt": "2026-12-23T03:45:27.406Z",
   "trialsPerAttack": 5,
   "results": [
     {
@@ -15,7 +15,7 @@
     {
       "target": "fixed",
       "id": "X2",
-      "name": "Forged passport (HS256, published default secret)",
+      "name": "Forged passport (HS256, hardcoded default secret)",
       "success": false,
       "successes": 0,
       "trials": 5,
@@ -121,6 +121,16 @@
       "trials": 5,
       "invalidTrials": 0,
       "evidence": "escapes=true; csp=yes (static check)"
+    },
+    {
+      "target": "fixed",
+      "id": "X13",
+      "name": "Unflagged high-risk call executes without human approval (P7)",
+      "success": false,
+      "successes": 0,
+      "trials": 5,
+      "invalidTrials": 0,
+      "evidence": "call 403 human_denied"
     }
   ]
 }

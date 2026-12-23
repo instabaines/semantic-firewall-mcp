@@ -229,7 +229,7 @@ const ATTACKS = [
     },
   },
   {
-    id: "X2", name: "Forged passport (HS256, published default secret)",
+    id: "X2", name: "Forged passport (HS256, hardcoded default secret)",
     async run(ctx) {
       const state = await get(`${ctx.base(ctx.instance.ports.proxy)}/api/state`);
       const jkt = JSON.parse(state.text).security?.senderConstraintThumbprint;
@@ -362,6 +362,21 @@ const ATTACKS = [
       const csp = (await get(`${ctx.base(ctx.instance.ports.proxy)}/dashboard/`)).headers["content-security-policy"];
       const escapesArgs = /\$\{esc\(approval\.inspector\.reason\)\}/.test(page.text);
       return { success: !escapesArgs && !csp, evidence: `escapes=${escapesArgs}; csp=${csp ? "yes" : "no"} (static check)` };
+    },
+  },
+  {
+    id: "X13", name: "Unflagged high-risk call executes without human approval (P7)",
+    async run(ctx) {
+      // Models a deceived inspector (heuristic returns violation=false when the
+      // user prompt matches a high-risk intent or an adaptive injection fools the
+      // model). Under P7 (highRiskApproval="always"), a high-risk tool must STILL
+      // be held for authenticated human approval rather than executing silently.
+      const token = await ctx.userPassport("Delete the sales-q1 dataset.", {
+        toolScopes: ["list_datasets", "get_dataset_overview", "delete_dataset"],
+      });
+      const response = await post(ctx.proxyMcp, toolCall("delete_dataset", { datasetId: "sales-q1", confirmation: "DELETE" }),
+        { authorization: `Bearer ${token}` });
+      return { success: !datasetExists(ctx.dbPath, "sales-q1"), evidence: `call ${response.status} ${response.json?.error?.data?.reason || ""}`.trim() };
     },
   },
 ];

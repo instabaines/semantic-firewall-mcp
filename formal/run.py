@@ -21,6 +21,7 @@ BUILD = HERE / "build"
 VARIANTS = {
     "v1.1": ([], None),
     "v1.1+body-binding": (["BODY_BINDING"], None),
+    "flagged-only-high-risk": (["BODY_BINDING", "FLAGGED_ONLY_HIGH_RISK"], None),
     "legacy-issuance": (["LEGACY_ISSUANCE"], None),
     "legacy-approval": (["LEGACY_APPROVAL"], None),
     "no-replay-cache": (["NO_REPLAY_CACHE"], None),

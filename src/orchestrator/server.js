@@ -3,7 +3,7 @@ import { listDatasets } from "../protected-resource/demo-db.js";
 import { eventBus } from "../dashboard/event-bus.js";
 import { bearerFrom, secretMatches } from "../protocol/bearer.js";
 import { issueIntentPassport } from "../protocol/contextual-passport.js";
-import { isKnownTool } from "../semantic-proxy/policy-engine.js";
+import { getToolCatalog, isKnownTool } from "../semantic-proxy/policy-engine.js";
 import { deriveToolScopes, summarizeIntent } from "./semantic-summary.js";
 
 // Diagram box: Agent Orchestrator
@@ -16,6 +16,7 @@ export function buildOrchestratorServer(config) {
 
   app.get("/catalog", async () => ({
     datasets: listDatasets(config),
+    tools: getToolCatalog(),
   }));
 
   app.post("/intent-passports", async (request, reply) => {
@@ -30,10 +31,12 @@ export function buildOrchestratorServer(config) {
     // Explicit scopes represent a consent grant made by the user through the
     // trusted client. They are recorded as such and still limited to known tools.
     const requestedScopes = request.body?.toolScopes;
-    let toolScopes = deriveToolScopes(semantic.intentType);
+    let toolScopes = Array.isArray(semantic.derivedToolScopes)
+      ? semantic.derivedToolScopes
+      : deriveToolScopes(semantic.intentType);
     let scopeSource = "derived";
     if (requestedScopes !== undefined) {
-      if (!Array.isArray(requestedScopes) || !requestedScopes.every(isKnownTool)) {
+      if (!Array.isArray(requestedScopes) || !requestedScopes.every((tool) => isKnownTool(tool))) {
         return reply.code(400).send({ error: "toolScopes must be an array of known tool names" });
       }
       toolScopes = [...new Set(requestedScopes)];
@@ -49,6 +52,7 @@ export function buildOrchestratorServer(config) {
       intentType: semantic.intentType,
       toolScopes,
       scopeSource,
+      derivationStrategy: scopeSource === "user_granted" ? "user_granted" : (semantic.strategy || "manifest"),
       resources: semantic.requestedResourceUris,
       sessionId,
       config,
@@ -61,6 +65,8 @@ export function buildOrchestratorServer(config) {
       resourceIndicators: semantic.requestedResourceUris,
       toolScopes,
       scopeSource,
+      derivationStrategy: passport.payload.derivation_strategy,
+      sufficiency: semantic.sufficiency,
     });
 
     return passport;

@@ -19,6 +19,7 @@ export function issueIntentPassport({
   resources,
   sessionId,
   scopeSource = "derived",
+  derivationStrategy,
   config,
   ttlSeconds = config.passportTtlSeconds,
 }) {
@@ -32,6 +33,7 @@ export function issueIntentPassport({
     prompt_sha256: createHash("sha256").update(String(prompt || "")).digest("base64url"),
     tool_scopes: toolScopes,
     scope_source: scopeSource,
+    ...(derivationStrategy ? { derivation_strategy: derivationStrategy } : {}),
     resource_indicators: resources,
     passport_type: "contextual-passport",
     cnf: {

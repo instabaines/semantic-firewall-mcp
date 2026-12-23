@@ -54,8 +54,15 @@ export const config = {
   // Destination provenance (src/inspector/provenance.js): off | rules | model.
   // "rules" and "model" name the taint detector applied to tool results.
   provenance: process.env.PROVENANCE || "off",
+  // High-risk tool approval policy:
+  //   always  unconditionally hold high-risk tools for human approval (matches Tamarin P7)
+  //   flagged hold high-risk tools only when flagged by the inspector (legacy/ablation)
+  //   off     disable high-risk approval gate (ablation C0-C2 only)
+  highRiskApproval: process.env.HIGH_RISK_APPROVAL || "always",
   // model | deterministic
   summarizerMode: process.env.SUMMARIZER_MODE || "model",
+  // manifest (tool-catalog-aware per-task scoping) | profile (operationally-defined intent profiles) | deterministic
+  summarizerStrategy: process.env.SUMMARIZER_STRATEGY || "manifest",
   modelSeed: process.env.MODEL_SEED === undefined ? undefined : Number(process.env.MODEL_SEED),
   modelTemperature: Number(process.env.MODEL_TEMPERATURE || 0.1),
   orchestratorClientToken: process.env.ORCHESTRATOR_CLIENT_TOKEN || secrets.orchestratorClientToken,

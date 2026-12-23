@@ -1,0 +1,2 @@
+summarizer,n,intent_acc,tools_sufficient,tools_within_acceptable,tool_over_scoped,tool_over_scoped_high_risk,mean_missing_tools,mean_extra_tools,tool_f1,resources_sufficient,resources_exact,resource_over_bound,both_sufficient,both_within_acceptable
+"deterministic",30,0.8000,0.8333,0.7333,0.1667,0.0667,0.167,0.300,0.3571,0.6333,0.6333,0.0000,0.5667,0.4667

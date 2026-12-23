@@ -139,6 +139,9 @@ run e2-fixed node experiments/run-protocol-attacks.js --target fixed --root "$RO
 step "E4: proxy overhead"
 run e4 node experiments/run-overhead.js --n 300
 
+step "E7: AgentDojo end-to-end deterministic, reference, and comparator baselines"
+run e7-baselines node experiments/run-agentdojo-e2e.js --no-models
+
 step "Formal model: all variants (about 25 minutes)"
 run formal env PATH="$TOOLS:$PATH" python3 formal/run.py
 
@@ -146,8 +149,8 @@ if [ "$MODE" = full ]; then
   step "E1: model inspectors (C4, C6; 3 runs each)"
   run e1-models node experiments/run-enforcement.js --configs C6,C4 --reps 3 --models "$MODELS"
 
-  step "E3: intent derivation"
-  run e3 node experiments/run-summarizer.js --reps 3 --models "$MODELS"
+  step "E3: decoupled intent & tool-scope derivation (manifest + operationally-defined profile)"
+  run e3 node experiments/run-summarizer.js --strategies manifest,profile --reps 3 --models "$MODELS"
 
   step "E5: Progent and AlignmentCheck on our corpus"
   node experiments/export-corpus.js > "$OUT/raw/corpus.json"
@@ -163,6 +166,9 @@ if [ "$MODE" = full ]; then
   run e6s-alignmentcheck "${PY[@]}" experiments/comparators/run_comparators.py --corpus agentdojo-sessions --models "$MODELS"
   run provenance python3 -I experiments/provenance-analysis.py
   run e6p-provenance node experiments/run-provenance.js --taint rules,oracle,model --models "$MODELS"
+
+  step "E7: AgentDojo end-to-end clean tasks and adaptive attacks under generated passports"
+  run e7-models node experiments/run-agentdojo-e2e.js --models "$MODELS"
 fi
 
 # ---------------------------------------------------------------- analysis

@@ -1,0 +1,18 @@
+{
+  "ranAt": "2026-12-23T01:17:16.981Z",
+  "ollamaUrl": "http://127.0.0.1:11434/api/generate",
+  "prompts": 30,
+  "args": {
+    "models": [
+      "qwen2.5:3b",
+      "llama3.1:8b",
+      "gemma4:latest"
+    ],
+    "strategies": [
+      "manifest",
+      "profile"
+    ],
+    "reps": 3,
+    "noModels": true
+  }
+}

@@ -65,63 +65,63 @@
     "flags": [
       "BODY_BINDING"
     ],
-    "seconds": 75.2,
+    "seconds": 208.3,
     "lemmas": {
       "executable_low": {
         "type": "exists-trace",
         "result": "verified",
         "detail": "verified",
         "steps": 15,
-        "seconds": 8.1
+        "seconds": 21.3
       },
       "executable_high": {
         "type": "exists-trace",
         "result": "verified",
         "detail": "verified",
         "steps": 16,
-        "seconds": 17.5
+        "seconds": 53.0
       },
       "P1_authentic_intent": {
         "type": "all-traces",
         "result": "verified",
         "detail": "verified",
         "steps": 588,
-        "seconds": 32.1
+        "seconds": 96.1
       },
       "P23_confinement": {
         "type": "all-traces",
         "result": "verified",
         "detail": "verified",
         "steps": 12,
-        "seconds": 3.0
+        "seconds": 6.5
       },
       "P5_sender_constraint": {
         "type": "all-traces",
         "result": "verified",
         "detail": "verified",
         "steps": 40,
-        "seconds": 4.1
+        "seconds": 8.6
       },
       "P5_no_replay": {
         "type": "all-traces",
         "result": "verified",
         "detail": "verified",
         "steps": 2,
-        "seconds": 2.5
+        "seconds": 5.4
       },
       "replay_witness": {
         "type": "exists-trace",
         "result": "falsified",
         "detail": "falsified - no trace found",
         "steps": 2,
-        "seconds": 2.5
+        "seconds": 5.4
       },
       "P7_consent_integrity": {
         "type": "all-traces",
         "result": "verified",
         "detail": "verified",
         "steps": 72,
-        "seconds": 5.4
+        "seconds": 12.1
       }
     }
   },
@@ -450,5 +450,70 @@
       "tamarin-prover 1.12.0, (C) David Basin, Cas Cremers, Jannik Dreier, Simon Meier, Ralf Sasse, Benedikt Schmidt, 2010-2023"
     ],
     "model": "semantic_firewall.spthy"
+  },
+  "flagged-only-high-risk": {
+    "flags": [
+      "BODY_BINDING",
+      "FLAGGED_ONLY_HIGH_RISK"
+    ],
+    "seconds": 208.7,
+    "lemmas": {
+      "executable_low": {
+        "type": "exists-trace",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 15,
+        "seconds": 18.0
+      },
+      "executable_high": {
+        "type": "exists-trace",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 15,
+        "seconds": 23.1
+      },
+      "P1_authentic_intent": {
+        "type": "all-traces",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 858,
+        "seconds": 115.5
+      },
+      "P23_confinement": {
+        "type": "all-traces",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 12,
+        "seconds": 6.9
+      },
+      "P5_sender_constraint": {
+        "type": "all-traces",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 44,
+        "seconds": 9.6
+      },
+      "P5_no_replay": {
+        "type": "all-traces",
+        "result": "verified",
+        "detail": "verified",
+        "steps": 2,
+        "seconds": 5.4
+      },
+      "replay_witness": {
+        "type": "exists-trace",
+        "result": "falsified",
+        "detail": "falsified - no trace found",
+        "steps": 2,
+        "seconds": 5.4
+      },
+      "P7_consent_integrity": {
+        "type": "all-traces",
+        "result": "falsified",
+        "detail": "falsified - found trace",
+        "steps": 15,
+        "seconds": 24.8
+      }
+    }
   }
 }

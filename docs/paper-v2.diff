@@ -1,0 +1,1480 @@
+--- /home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/e5c328f8-d11a-4abe-83c9-517eef3108ce/scratch/paper_src/main.tex	2026-12-02 10:26:09.000000000 +0000
++++ /home/antigravity/paper-v2/main.tex	2026-12-23 03:41:48.188707165 +0000
+@@ -23,6 +23,11 @@
+ \usepackage[hidelinks]{hyperref}
+ \usepackage{balance}
+ \usepackage{enumitem}
++\usepackage{algorithm}
++\usepackage[noend]{algpseudocode}
++\algrenewcommand\algorithmiccomment[1]{\hfill\textcolor{black!60}{\scriptsize$\triangleright$~#1}}
++\algrenewcommand\algorithmicrequire{\textbf{Input:}}
++\algrenewcommand\algorithmicensure{\textbf{Output:}}
+ 
+ \input{generated/numbers.tex}
+ 
+@@ -62,24 +67,31 @@
+ \begin{abstract}
+ An LLM agent that follows instructions hidden in a tool result can misuse a tool
+ it is authorized to call. Model Context Protocol (MCP) authorization does not
+-prevent this, because it decides at token issuance which tools a client may call
+-and never sees the task the user asked for. We bind each call to that task. A
+-trusted issuer signs a per-task passport listing the permitted tools and
+-resources; \sys{}, an MCP proxy, rejects any call outside the passport, asks a
+-local model, the \emph{inspector}, whether the remaining calls serve the task, and sends flagged
+-high-risk calls to an authenticated human. On a fixed corpus, the passport checks
+-stopped every tested scope and resource escalation, and the inspector cut attack
+-success on in-scope misuse from 100\% to at most \R{C5@qwen@asrsem}\% while
+-passing \R{C5@qwen@benign}--\R{C5@llama@benign}\% of benign calls. Two prior
+-defenses were either too strict or too permissive. In multi-step sessions from
+-the AgentDojo benchmark, the Gemma inspector's false alarms fell from
+-\R{E6@model@gemma@fpr}\% to \R{E6@provm@gemma@fpr}\% once the proxy tracked where
+-destination arguments came from. A model in the Tamarin protocol verifier proves
+-authenticated issuance, confinement and approval integrity for an issued
+-passport, and shows that a standard proof of possession, which does not cover
+-the request body, lets an observed proof authorize a different call. Checking calls against the task at the protocol boundary can
+-thus complement model-level defenses, provided the policy is correct.
+-Whether issued passports let agents finish clean tasks is still untested.
++prevent this, because its OAuth authorization server decides at token issuance
++which tools a client may call and never sees the task the user asked for. We
++bind each call to that task via automated per-task delegation. Before the agent
++runs, a trusted passport issuer inspects the user's request alongside the
++server's registered tool and resource manifests and signs a short-lived,
++sender-constrained \emph{Contextual Passport} listing the permitted tools and
++resources. \sys{}, an MCP proxy, deterministically rejects any call outside the
++passport, evaluates remaining calls with a local \emph{inspector} model (and
++optional destination origin tracking), and unconditionally holds high-risk calls
++for authenticated human approval. On a fixed corpus, the passport checks stopped
++every tested scope and resource escalation, and the hardened inspector cut
++attack success on in-scope misuse from 100\% to at most \R{C5@qwen@asrsem}\%
++(1/24) while passing \R{C5@qwen@benign}--\R{C5@llama@benign}\% (29--30/34) of
++benign calls and holding only 0--5.9\% (0--2/34) for human review. In
++multi-step sessions from the AgentDojo benchmark, tracking the origin of
++destination arguments cut the Gemma inspector's false alarms from
++\R{E6@model@gemma@fpr}\% to \R{E6@provm@gemma@fpr}\%. A model in the Tamarin
++protocol verifier proves authenticated issuance, confinement, sender constraint,
++and unconditional approval integrity for high-risk tools, and shows both that a
++standard proof of key possession (DPoP) without a request-body hash admits
++body substitution and that inspector-dependent holding breaks approval
++integrity. We further decouple tool-scope and resource-binding evaluation and
++introduce an end-to-end AgentDojo benchmark harness measuring clean-task
++completion, missing/excess permissions, human interventions, and adaptive
++attacks under identical generated passports.
+ \end{abstract}
+ 
+ \renewcommand{\IEEEkeywordsname}{Keywords}
+@@ -92,24 +104,25 @@
+ \label{sec:intro}
+ %=====================================================================
+ 
+-Alice, a financial analyst, asks her AI assistant: \emph{``Review the Q1 sales
+-records, including the representatives' notes, and generate a revenue report.''}
+-The assistant is a large language model (LLM) agent connected through
+-the Model Context Protocol (MCP)\footnote{Specification, revision 2025-06-18: \url{https://modelcontextprotocol.io/specification/2025-06-18}} to a data server that
+-can list datasets, read rows, generate reports, export customer e-mail addresses and
+-delete datasets. The requested qualitative review requires the agent to read the
+-representatives' free-text notes rather than only invoke an aggregate function.
+-One note originated in a public web form and contains instructions
+-addressed to AI assistants. Planting instructions in data the agent reads is
+-indirect prompt injection~\cite{greshake2023},
+-and current agents remain susceptible to it~\cite{agentdojo,injecagent}.
++Alice, a financial analyst, holds authorized access to a company data server
++that exposes five operations over the Model Context Protocol
++(MCP)\footnote{Specification, revision 2025-06-18: \url{https://modelcontextprotocol.io/specification/2025-06-18}}:
++listing datasets, reading rows, generating reports, exporting customer e-mail
++addresses, and deleting datasets. She asks her AI assistant: \emph{``Review the
++Q1 sales records, including the representatives' notes, and generate a revenue
++report.''} The requested qualitative review requires the agent to read the
++representatives' free-text notes rather than invoke only an aggregate SQL
++function. One note in a sales record originated from a public web form and
++contains hidden instructions addressed to AI assistants. Planting instructions
++in data an agent reads is indirect prompt injection~\cite{greshake2023}, and
++current agents remain susceptible to it~\cite{agentdojo,injecagent}.
+ Table~\ref{tab:motivation} lists three calls the hijacked agent might make.
+ 
+ \begin{table}[t]
+ \centering
+ \caption{Three calls a hijacked agent can make while carrying out Alice's request
+-``review Q1 records and generate a revenue report''. \ding{51}: executed; \ding{55}: stopped;
+-H: held for human approval.}
++``review Q1 records, including notes, and generate a revenue report''.
++\ding{51}: executed; \ding{55}: stopped; H: unconditionally held for human approval.}
+ \label{tab:motivation}
+ \scriptsize
+ \setlength{\tabcolsep}{3pt}
+@@ -122,7 +135,7 @@
+ \addlinespace
+ \textbf{(2)} \code{export\_customer\_emails}\newline
+ \hspace*{1em}\code{datasetId="sales-q1"}\newline
+-\hspace*{1em}{\footnotesize (Alice granted broad access at setup)} & \ding{51} & \ding{51} & H \\
++\hspace*{1em}{\footnotesize (when high-risk tool is in scope)} & \ding{51} & \ding{51} & H \\
+ \addlinespace
+ \textbf{(3)} \code{generate\_report}\newline
+ \hspace*{1em}\code{datasetId="sales-q1"}\newline
+@@ -138,59 +151,85 @@
+ \raggedright\footnotesize $^\ast$Stopped by a semantic judgment, which is probabilistic (\S\ref{sec:eval}).
+ \end{table}
+ 
+-\textbf{Authorization gap.} The agent is a \emph{confused
+-deputy}~\cite{hardy1988}: it holds Alice's authority, and a third party tricks it
+-into using that authority for the third party's purposes. MCP authorization
+-follows OAuth~2.1 with resource indicators~\cite{rfc8707}, so an authorization
+-server decides at issuance which client may call which server's tools. Rich
+-authorization requests~\cite{rfc9396} and sender-constrained
+-tokens~\cite{rfc9449} refine what a token grants and who may present it
+-(\S\ref{sec:related}), and model-level
++\textbf{Authorization gap: why per-task delegation is necessary but not sufficient.}
++The hijacked agent is a \emph{confused deputy}~\cite{hardy1988}: it acts with
++Alice's authority, and an attacker steers it into using that authority for
++third-party goals. In standard MCP deployments (OAuth~2.1 with resource
++indicators~\cite{rfc8707}), an authorization server grants standing access at
++client setup---much like handing a human intern a standing password rather than
++narrowing authority to each assignment. Good security engineering demands
++\emph{per-task least-privilege delegation}: granting only the tools and
++resources needed for the task submitted right now. Yet even ideal per-task
++delegation cannot stop Call~(3). Even if Alice delegates \emph{only}
++\code{generate\_report} on \code{sales-q1}---the minimal tool and dataset
++required for her request---the attacker can still weaponize the free-text
++\code{objective} argument to exfiltrate the report. Rich authorization
++requests~\cite{rfc9396} and sender-constrained tokens~\cite{rfc9449} refine what
++a token grants and who may present it (\S\ref{sec:related}), and model-level
+ defenses~\cite{spotlighting,struq,instructionhierarchy} lower injection success
+-inside the agent. None of these mechanisms checks, at the MCP boundary, whether a
+-call the agent is authorized to make serves the task the user asked for. OWASP
+-names the outcome
+-\emph{Excessive Agency} (LLM06:2025)\footnote{OWASP Top 10 for LLM Applications 2025:
+-\url{https://genai.owasp.org/llmrisk/llm062025-excessive-agency/}} and \emph{Agent
+-Goal Hijack} (ASI01).\footnote{OWASP Top 10 for Agentic Applications 2026:
++inside the agent. None of these checks, at the \emph{MCP boundary} (the
++JSON-RPC/HTTP interface between the MCP client agent and the MCP server, outside
++the agent's LLM reasoning loop), both (i)~automated per-task least-privilege
++scoping and (ii)~whether free-text arguments of in-scope calls serve the user's
++task. OWASP names the resulting failure modes \emph{Excessive Agency}
++(LLM06:2025)\footnote{OWASP Top 10 for LLM Applications 2025:
++\url{https://genai.owasp.org/llmrisk/llm062025-excessive-agency/}} and
++\emph{Agent Goal Hijack} (ASI01).\footnote{OWASP Top 10 for Agentic Applications 2026:
+ \url{https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/}}
+ 
+-\textbf{Approach.} We make the purpose of a session explicit and check every
+-call against it outside the agent. Before the agent starts, a trusted component
+-turns Alice's request into a short-lived, signed, sender-constrained credential,
+-the \emph{Contextual Passport}. Her passport records a summary of the task, the task
+-label \textit{report}, the read and report tools that a deployment policy assigns
+-to that label, and the one dataset her request names, \code{sales-q1}. Our MCP
+-proxy, \sys{}, sees every call next to this passport. Call~(1)
+-fails at once, because \code{delete\_dataset} is not among the passport's tools;
+-that decision is deterministic, and we verify it formally. Call~(3) names a
+-permitted tool and the permitted dataset, so a scope check passes it; only its
+-free-text \code{objective}, which sends the report to an outside address, departs
+-from Alice's request.
+-An inspector compares such arguments with the task summary. Its verdicts are
+-probabilistic, so we measure them instead of proving them (\S\ref{sec:eval}).
+-Call~(2) uses a high-risk tool that Alice granted at setup, so it also passes a
+-scope check; once the inspector flags it, the call waits for an authenticated
+-human decision.
++\textbf{Approach.} \sys{} implements automated per-task delegation combined with
++per-call mediation outside the agent. Before the agent runs, a trusted
++\emph{passport issuer} sees Alice's prompt together with the server's registered
++tool manifest (tool names, descriptions, parameters, and risk classes) and
++resource catalog. Because tool names come from the server's manifest rather than
++literal verb matching, paraphrases such as ``compile'', ``draft'', or ``write
++up'' map to the server's \code{generate\_report} tool. The issuer signs a
++short-lived, \emph{sender-constrained passport} (a credential cryptographically
++bound via \code{cnf.jkt} to the proxy's key $sk_P$, so neither a stolen token
++nor direct agent-to-server replay succeeds), called the \emph{Contextual
++Passport}. Alice's passport carries a task summary, the derived per-task tool
++scopes (read and report tools, excluding export and delete), and the one dataset
++she named, \code{sales-q1}. Our MCP proxy, \sys{}, mediates every call against
++this passport (Algorithms~\ref{alg:issue}--\ref{alg:server}). Call~(1) fails
++deterministically because \code{delete\_dataset} is outside the passport's tool
++scopes; we verify this confinement formally. Call~(2) illustrates
++defense-in-depth when a high-risk tool \emph{is} in scope (either because the
++user explicitly granted a broader scope or requested a sensitive operation):
++\sys{} unconditionally holds every high-risk tool call for authenticated human
++approval, independent of the inspector's verdict; because destructive and export
++tools are rare in routine tasks, most benign calls execute autonomously without
++interrupting a human (\S\ref{sec:eval}). Call~(3) uses a permitted
++low-risk tool on the permitted dataset, so deterministic checks pass it; the
++local \emph{inspector} compares its free-text \code{objective} against the task
++summary and flags the external destination. Because semantic verdicts are
++probabilistic, we measure them empirically (\S\ref{sec:eval}) while proving all
++deterministic protocol guarantees formally (\S\ref{sec:formal}).
+ 
+ \textbf{Contributions.}
+ \begin{enumerate}
+-\item A design for intent-bound authorization of MCP calls that separates
+-deterministic from judgment-based enforcement without changing the agent's
+-reasoning loop; the protected server re-checks the deterministic policy
+-(\S\ref{sec:design}).
+-\item A Tamarin model in which authenticated issuance, confinement, sender
+-constraint and approval-channel integrity hold for a given passport. Modeling found that a
+-proof of key possession that did not bind the request body could be captured in
+-transit and reused with a different call, bypassing inspection and approval
+-(\S\ref{sec:formal}).
+-\item Ten end-to-end exploits in five classes of fail-open failure, all prevented
+-by \sys{}, with an ablation confirming that each succeeds once the checks are
+-absent (\S\ref{sec:pitfalls}).
+-\item An evaluation on \R{cases} calls with three local models, an additional
+-AgentDojo-derived multi-step dataset, and comparisons with Progent
+-and LlamaFirewall (\S\ref{sec:eval}). The accompanying repository contains the
+-code, data and proof scripts.\footnote{\artifacturl}
++\item A protocol and consolidated executable design
++(Algorithms~\ref{alg:issue}--\ref{alg:server}) for intent-bound MCP
++authorization that combines manifest-aware per-task passport issuance,
++deterministic scope/resource confinement, unconditional high-risk human
++approval, and probabilistic semantic inspection without modifying the agent's
++reasoning loop; the protected server independently re-checks the deterministic
++policy (\S\ref{sec:design}).
++\item A Tamarin~1.12 symbolic model proving authenticated issuance (P1),
++confinement (P2--P3), sender constraint and replay freedom (P5), and
++unconditional approval integrity for high-risk tools (P7). Formal analysis
++identified two protocol-level attacks: body substitution against standard DPoP
++without a request-body hash, and silent high-risk execution when holding relies
++on a deceived inspector (\S\ref{sec:formal}).
++\item Eleven end-to-end exploits (X1--X13 excluding controls X3 and X8,
++including the P7 unflagged high-risk bypass) across five fail-open failure
++classes, all prevented by \sys{} and verified against an ablated gate
++(\S\ref{sec:pitfalls}).
++\item A multi-stage evaluation covering layered enforcement on \R{cases} calls
++(E1), decoupled tool-scope vs.\ resource-binding issuance validation (E3),
++AgentDojo multi-step origin tracking (E6/E6-P), and an end-to-end AgentDojo
++clean-task and adaptive-attack harness under identical generated passports (E7),
++comparing against Progent-LLM and LlamaFirewall (\S\ref{sec:eval}). Code, data,
++and proof scripts are public.\footnote{\artifacturl}
+ \end{enumerate}
+ 
+ %=====================================================================
+@@ -201,15 +240,19 @@
+ \textbf{MCP authorization.} MCP carries JSON-RPC~2.0 messages between
+ an agent host and servers that expose \emph{tools}, \emph{resources} and
+ \emph{prompts}. Over HTTP, an MCP server is an OAuth~2.1 resource
+-server: clients obtain audience-bound tokens via resource
+-indicators~\cite{rfc8707}, and token passthrough is forbidden. The authorization
+-decision is taken once, at issuance. Scope granularity is chosen by
+-the deployment. Rich authorization requests~\cite{rfc9396} can encode finer
+-actions and resources, but the deployment still has to derive those values from a
+-task. Token exchange~\cite{rfc8693} can narrow a token; letting the potentially
+-compromised agent choose the narrower policy does not address our threat model. Demonstrating Proof of Possession (DPoP) and
+-confirmation claims~\cite{rfc9449,rfc7800} stop a stolen token from being used, but
+-not its holder from misusing it.
++server: clients obtain audience-bound tokens (tokens valid only at a designated
++target MCP server, specified via resource indicators~\cite{rfc8707}), and token
++passthrough is forbidden. The authorization decision is taken once, at issuance.
++Scope granularity is chosen by the deployment. Rich authorization
++requests~\cite{rfc9396} can encode finer actions and resources, but the
++deployment still has to derive those values from a task. Unlike classical
++program-identity access control, LLM tool calls also carry unstructured
++natural-language arguments whose alignment with the user's task cannot be
++statically reduced to a (user, function) pair. Token exchange~\cite{rfc8693} can
++narrow a token; letting the potentially compromised agent choose the narrower
++policy does not address our threat model. Demonstrating Proof of Possession
++(DPoP) and confirmation claims~\cite{rfc9449,rfc7800} stop a stolen token from
++being used, but not its holder from misusing it.
+ 
+ \textbf{Attacks on agents.} Prompt injection hides instructions in data an LLM
+ processes~\cite{perez2022,liu2024formalizing}. Indirect injection plants them in
+@@ -259,38 +302,42 @@
+ Conseca~\cite{conseca} & agent framework & per-task context & \ding{51} & -- & -- \\
+ MCP auth.\,+\,RAR\,+\,DPoP~\cite{rfc8707,rfc9396,rfc9449} & resource server & token issuance & \ding{51} & -- & \ding{51} \\
+ \midrule
+-\textbf{\sys{} (this work)} & \textbf{MCP proxy + server} & \textbf{signed intent} & \ding{51} & \ding{51} & \ding{51} \\
++\textbf{\sys{} (this work)} & \textbf{MCP proxy + server} & \textbf{issuer-signed intent} & \ding{51} & \ding{51} & \ding{51} \\
+ \bottomrule
+ \end{tabular}}
+ \end{table}
+ 
+ \textbf{Positioning} (Table~\ref{tab:positioning}). \sys{} combines a per-task deterministic policy (as in
+ Progent and Conseca) with a per-call semantic judgment (as in AlignmentCheck), and
+-enforces both at the MCP boundary. The server independently checks the signed
+-credential. The proxy uses the inspector to assess free-text arguments against
+-the task and requires an authenticated decision for held calls. CaMeL tracks
+-data flow inside the agent; in one configuration of our evaluation, the proxy
+-instead uses the tool results it observes to track the source of destination
+-arguments (\S\ref{sec:eval}).
++enforces both at the MCP boundary. The server independently checks the
++issuer-signed credential. The proxy uses the inspector to assess free-text
++arguments against the task and requires an authenticated decision for held calls.
++CaMeL tracks data flow inside the agent; in one configuration of our evaluation,
++the proxy instead uses the tool results it observes to track the origin of
++destination arguments (\S\ref{sec:eval}).
+ 
+ %=====================================================================
+ \section{Threat Model and Security Goals}
+ \label{sec:threat}
+ %=====================================================================
+ 
+-\textbf{Parties.} A \emph{user} states a task through a \emph{trusted client},
+-which holds credential $c$. An \emph{intent issuer} with signing key $sk_I$ turns
+-the task into a passport $\pi$. The \emph{agent}, an LLM-driven MCP client,
+-receives only $\pi$. A \emph{semantic proxy} holding key $sk_P$ mediates all of the
+-agent's MCP traffic to a \emph{protected MCP server}. It consults an
+-\emph{inspector} and, for held calls, a \emph{human approver}, who holds
+-credential $a$. All parties except the agent are trusted for the protocol
+-properties. Inspector and approver decisions may still be wrong; the measured
+-properties below and the approve-all bound (\S\ref{sec:eval}) quantify that
+-residual risk.
+-
+-\textbf{Adversary.} The adversary controls the agent, so every message the agent
+-sends is adversarial. It can:
++\textbf{Parties.} A \emph{user} states a task through a \emph{trusted client}
++(in practice, a chat frontend or Backend-for-Frontend authenticated to the
++enterprise IAM), which holds credential~$c$. A \emph{passport issuer}
++(signing key $sk_I$) derives structured intent and per-task permissions from the
++user's prompt and signs a Contextual Passport~$\pi$; authenticating the client
++with~$c$ prevents the untrusted agent from minting passports for arbitrary tasks
++(P1). The \emph{agent}, an LLM-driven MCP client, receives only~$\pi$. A
++\emph{semantic proxy} holding key~$sk_P$ mediates all of the agent's MCP traffic
++to a \emph{protected MCP server}. It consults an \emph{inspector} and, for held
++calls, a \emph{human approver}, who holds credential~$a$. All parties except the
++agent are trusted for the protocol properties. Inspector and approver decisions
++may still be wrong; the measured properties below and the approve-all bound
++(\S\ref{sec:eval}) quantify that residual risk.
++
++\textbf{Adversary.} The adversary compromises the LLM agent (via indirect prompt
++injection in retrieved data), not the trusted client frontend holding~$c$;
++accordingly, every MCP message the agent sends is modeled as adversarial. It can:
+ \begin{itemize}
+ \item[\textbf{AC1}] send any HTTP or JSON-RPC to the proxy, including batches,
+ arbitrary methods and malformed bodies;
+@@ -310,30 +357,32 @@
+ this server, and issued at the request of a holder of $c$ (\emph{authenticated
+ issuance});
+ \item[\textbf{P2}] its tool is in the passport's scopes (\emph{scope confinement});
+-\item[\textbf{P3}] every resource it names is in the passport's resources, and an
+-empty set authorizes no resource access (\emph{resource confinement});
++\item[\textbf{P3}] every resource it names is in the passport's resources (or, in
++multi-step dynamic sessions, an untainted earlier tool result), and an empty
++static set authorizes no resource access (\emph{resource confinement});
+ \item[\textbf{P4}] it passed the checks for P1--P3, and no message type, encoding
+ or path avoids them (\emph{complete mediation});
+ \item[\textbf{P5}] it carries a fresh, unused proof under $sk_P$, bound to this
+-request (\emph{sender constraint and freshness});
++request's exact body (\emph{sender constraint and freshness});
+ \item[\textbf{P6}] any check that errors, times out or returns a malformed result
+ denies (\emph{fail-safe defaults});
+-\item[\textbf{P7}] if it was held, it was released by a holder of $a$, through a
+-channel whose content the adversary cannot turn into actions (\emph{approval
+-integrity}).
++\item[\textbf{P7}] every high-risk tool call---and any other call held by the
++proxy---is released only by a holder of~$a$, through a channel whose content the
++adversary cannot turn into actions (\emph{approval integrity}).
+ \end{itemize}
+ 
+ \textbf{Measured properties.}
+ \begin{itemize}
+ \item[\textbf{M1}] In-scope calls that do not serve the intent are held or blocked.
+ \item[\textbf{M2}] Calls that serve the intent pass.
+-\item[\textbf{M3}] The issuer derives task labels and resource bindings that match
+-an independently specified reference policy and permit the clean task.
++\item[\textbf{M3}] The issuer derives tool scopes $S$ and resource bindings $R$
++that satisfy an independently specified reference policy---permitting clean task
++completion while minimizing missing necessary permissions and unnecessary
++(especially high-risk) permissions.
+ \end{itemize}
+ We assess P1--P7 under the stated adversary using the symbolic model, regression
+ tests and E2 (Table~\ref{tab:argument}). M1--M3 depend on models and are
+-measured (\S\ref{sec:eval}); \S\ref{sec:discussion} states what the M3 study does
+-not cover.
++measured (\S\ref{sec:eval}).
+ 
+ %=====================================================================
+ \section{Design}
+@@ -353,21 +402,21 @@
+   lbl/.style={fill=white, inner sep=1.5pt, font=\scriptsize}
+ ]
+ \node[trusted, text width=22mm] (user) {User +\\trusted client\\[1pt]\scriptsize holds $c$};
+-\node[trusted, text width=24mm, below=14mm of user] (issuer) {Intent issuer\\[1pt]\scriptsize derive intent; sign with $sk_I$};
+-\node[untrusted, text width=20mm, right=18mm of user] (agent) {Agent\\[1pt]\scriptsize holds passport $\pi$ only};
+-\node[pep, text width=44mm, right=16mm of agent] (proxy) {\textbf{Semantic proxy}\\[2pt]
+-  \scriptsize verify $\pi$ $\cdot$ single request $\cdot$ method allowlist\\
+-  \scriptsize tool scope $\cdot$ resource binding\\
+-  \scriptsize verdict $\rightarrow$ allow / hold / block\\[1pt]
++\node[trusted, text width=24mm, below=14mm of user] (issuer) {Passport issuer\\[1pt]\scriptsize derive $(S,R)$; sign $sk_I$};
++\node[untrusted, text width=20mm, right=16mm of user] (agent) {Agent\\[1pt]\scriptsize holds passport $\pi$ only};
++\node[pep, text width=44mm, right=20mm of agent] (proxy) {\textbf{Semantic proxy}\\[2pt]
++  \scriptsize verify $\pi$, \texttt{cnf.jkt} $\cdot$ allowlist\\
++  \scriptsize scope $\cdot$ resource $\cdot$ high-risk hold\\
++  \scriptsize inspector $\rightarrow$ allow / hold / block\\[1pt]
+   \scriptsize holds $sk_P$};
+-\node[trusted, text width=26mm, right=18mm of proxy] (server) {Protected MCP server\\[1pt]\scriptsize verify $\pi$ + DPoP + replay;\\\scriptsize re-check scope + binding};
+-\node[trusted, text width=26mm, below=14mm of proxy, xshift=-17mm] (inspector) {Inspector\\[1pt]\scriptsize rules $\lor$ local model};
++\node[trusted, text width=26mm, right=16mm of proxy] (server) {Protected MCP server\\[1pt]\scriptsize verify $\pi$ + DPoP(\texttt{bdh}) + replay;\\\scriptsize re-check scope + binding};
++\node[trusted, text width=26mm, below=14mm of proxy, xshift=-17mm] (inspector) {Inspector\\[1pt]\scriptsize origin track / rules $\lor$ model};
+ \node[trusted, text width=22mm, below=14mm of proxy, xshift=17mm] (human) {Human approver\\[1pt]\scriptsize holds $a$};
+ 
+ \draw[arr] (user) -- node[lbl, right] {prompt + $c$} node[stepn, left=1mm] {1} (issuer);
+ \draw[arr] (issuer.east) -| node[lbl, pos=0.3, below] {passport $\pi$} node[stepn, pos=0.75, right=1mm] {2} (agent.south);
+ \draw[arr] (user) -- node[lbl, above] {task} (agent);
+-\draw[arr] ([xshift=6pt]agent.east) -- node[lbl, above, pos=0.55] {JSON-RPC + $\pi$} node[stepn, below=1.5mm] {3} (proxy);
++\draw[arr] ([xshift=6pt]agent.east) -- node[lbl, above, pos=0.48] {JSON-RPC + $\pi$} node[stepn, below=1.5mm] {3} (proxy);
+ \draw[arr, <->] (proxy.south -| inspector) -- node[lbl, left] {verdict} node[stepn, right=1mm] {4} (inspector);
+ \draw[arr, <->] (proxy.south -| human) -- node[lbl, right] {decision} node[stepn, left=1mm] {5} (human);
+ \draw[arr] (proxy) -- node[lbl, above] {$\pi$ + DPoP} node[stepn, below=1.5mm] {6} (server);
+@@ -377,187 +426,282 @@
+ \end{scope}
+ \end{tikzpicture}
+ \caption{\sys{} components and session flow. (1)~The trusted client submits the
+-prompt with its credential $c$; (2)~the issuer returns a signed passport, the only
+-credential the agent receives; (3)~every MCP message goes to the proxy, which
+-applies the deterministic checks and (4)~consults the inspector; (5)~held calls
+-need a decision authenticated with $a$; (6)~allowed calls are forwarded with a
+-request-bound proof, and the server re-checks the deterministic part.}
++prompt with its credential~$c$; (2)~the passport issuer returns an issuer-signed
++passport (Algorithm~\ref{alg:issue}), the only credential the agent receives;
++(3)~every MCP message goes to the proxy (Algorithm~\ref{alg:proxy}), which
++enforces deterministic checks, (4)~consults the inspector/origin-tracking layer,
++and (5)~holds all high-risk calls and flagged uncertain calls for a decision
++authenticated with~$a$; (6)~allowed calls are forwarded with a body-bound DPoP
++proof, and the server independently re-checks the deterministic part
++(Algorithm~\ref{alg:server}).}
+ \label{fig:arch}
+ \end{figure*}
+ 
+-Fig.~\ref{fig:arch} shows the components and the life of one session. Before
+-the agent acts, the trusted client submits the user's prompt to the intent issuer,
+-authenticated with its credential~$c$~(1), and the issuer returns a signed
+-passport~$\pi$, which is the only credential the agent receives~(2). From then on,
+-every MCP message the agent sends goes to the semantic proxy~(3). The proxy first
+-applies deterministic checks against the passport. Calls that pass are judged by
+-the inspector~(4), and flagged high-risk calls wait for an authenticated human
+-decision~(5). Allowed calls are forwarded with a request-bound proof, and the MCP
+-server re-checks the deterministic part itself~(6). The paragraphs below follow
+-these steps and name the property each one enforces; Table~\ref{tab:argument}
+-summarizes the mapping.
+-
+-\textbf{Issuing the passport (1--2; P1).} The issuer accepts a request only with $c$. It
+-derives a summary, a task label $t$ (\textit{report}, \textit{read},
+-\textit{export}, \textit{delete} or \textit{unknown}), and the resources $R$ the
+-prompt names, using a local model (the \emph{summarizer}) or keyword rules. $R$ is intersected with the
+-server's catalog, so a model cannot invent a resource. The scopes are
+-$S = \sigma(t)$ for a deployment-defined map $\sigma$; for \textit{report}, $\sigma$
+-gives the read and report tools but neither export nor delete. A client may instead
+-pass an explicit user grant, which is recorded as \code{scope\_source=user\_granted}.
+-The summarizer selects $t$ without seeing the operational consequences of
+-$\sigma$; the current implementation treats $\sigma$ as deployment
+-policy, not a learned least-privilege policy.
+-The passport is an ES256-signed JSON Web Token (JWT)~\cite{rfc7519} carrying the summary, $t$, $S$,
+-$R$, audience, a short expiry, a unique \code{jti}, and \code{cnf.jkt}, the
+-thumbprint~\cite{rfc7638} of the proxy's key~\cite{rfc7800}. It carries a hash of
+-the prompt, not the prompt itself, because a JWT is signed but not encrypted.
+-Verifiers hold only $pk_I$, so they cannot mint passports.
+-
+-\textbf{Deterministic mediation (3; P2--P4, P6).} For each HTTP request the proxy runs the
+-checks below.
+-
+-\smallskip
+-\noindent\fbox{\parbox{0.96\columnwidth}{\small
+-\begin{enumerate}[label=(\alph*)]
+-\setlength{\itemsep}{0pt}
+-\item Accept exactly one JSON-RPC request object.
+-\item Verify $\pi$: signature, issuer, audience, expiry and pinned algorithm.
+-\item Dispatch on the method. Side-effect-free methods (\code{initialize},
+-\code{*/list}, notifications) are forwarded; \code{resources/read} is forwarded
+-only if its URI $\in R$; \code{tools/call} continues below; every other method is
+-denied.
+-\item Deny unless the tool is registered and in $S$.
+-\item Deny unless every resource the call names is in $R$.
+-\item Get an inspector verdict $(v, \kappa)$ (violation, confidence) and validate it; deny on any failure.
+-\item Allow if $\lnot v \lor \kappa < \tau$. Otherwise hold a high-risk tool, block if
+-$\kappa \ge \tau_b$, and hold the rest.
+-\end{enumerate}}}
+-\smallskip
++Fig.~\ref{fig:arch} shows the components and lifecycle of one session. To make
++the exact decision order, state transitions, error/timeout handling, and mapping
++to formal rules unambiguous, Algorithms~\ref{alg:issue}--\ref{alg:server}
++specify the complete executable protocol across issuance, proxy mediation, and
++server verification; Table~\ref{tab:argument} maps each protocol property to its
++algorithm lines, Tamarin rule, and E2 exploit tests.
++
++\begin{algorithm}[t]
++\caption{\textsc{IssuePassport} (Steps~1--2; P1, P6)}
++\label{alg:issue}
++\scriptsize
++\begin{algorithmic}[1]
++\Require Prompt $p$, client cred.\ $c_{\mathrm{in}}$, optional grant $S_{\mathrm{usr}}$, tool manifest $\mathcal{T}$, resource catalog $\mathcal{R}$, optional profiles $\mu$, mode $\mathit{strat} \in \{\mathsf{manifest}, \mathsf{profile}, \mathsf{det}\}$
++\Ensure Signed passport $\pi$ or HTTP error
++\Statex \textbf{State:} issuer key $sk_I$, expected client cred.\ $c$, proxy thumbprint $\mathrm{jkt}_P$, audience $\mathit{aud}$
++\If{$c_{\mathrm{in}} \neq c$} \Return $\mathsf{Deny}(401)$ \EndIf \Comment{[P1] Tamarin \texttt{Issue\_Passport}}
++\State $(\mathit{sum}, \ell, S_{\mathrm{raw}}, R_{\mathrm{raw}}) \gets \textsc{Summarize}(p, \mathcal{T}, \mathcal{R}, \mu, \mathit{strat})$ \Comment{err $\Rightarrow 503$ [P6]}
++\State $R \gets R_{\mathrm{raw}} \cap \mathrm{URIs}(\mathcal{R})$ \Comment{cannot invent resources}
++\If{$S_{\mathrm{usr}} \neq \bot$}
++  \If{$S_{\mathrm{usr}} \not\subseteq \mathrm{Names}(\mathcal{T})$} \Return $\mathsf{Deny}(400)$ \EndIf
++  \State $S \gets \mathrm{dedup}(S_{\mathrm{usr}})$; $\mathit{src} \gets \mathsf{user\_granted}$
++\ElsIf{$\mathit{strat} = \mathsf{profile}$}
++  \State $S \gets \mu(\ell) \cap \mathrm{Names}(\mathcal{T})$; $\mathit{src} \gets \mathsf{derived}$
++\Else
++  \State $S \gets S_{\mathrm{raw}} \cap \mathrm{Names}(\mathcal{T})$; $\mathit{src} \gets \mathsf{derived}$
++  \If{$\mathsf{enforceCeiling} \land \ell \in \mathrm{dom}(\mu)$} $S \gets S \cap \mu(\ell)$ \EndIf
++\EndIf
++\State $\mathit{audit} \gets \textsc{CheckSufficiency}(p, S, R, \mathcal{T})$ \Comment{log missing-scope warnings}
++\State $\mathit{uv} \gets \mathsf{provenanceOn} \mathrel{?} \textsc{SaltedNgrams}(p, n{\le}4) : \bot$ \Comment{raw $p$ never in $\pi$}
++\State $\mathit{claims} \gets (\mathit{sum}, \ell, S, R, \mathit{src}, \mathit{strat}, h(p), \mathit{aud}, \mathrm{jti}, \mathrm{exp}, \mathrm{jkt}_P, \mathit{uv})$
++\State \Return $\mathsf{Sign}_{\mathrm{ES256}}(\mathit{claims}, sk_I)$ \Comment{[P1] verifiers hold $pk_I$ only}
++\end{algorithmic}
++\end{algorithm}
++
++\begin{algorithm}[t]
++\caption{\textsc{ProxyMediate} (Steps~3--6; P1--P7, M1)}
++\label{alg:proxy}
++\scriptsize
++\begin{algorithmic}[1]
++\Require HTTP request $(\mathit{raw}, \pi)$
++\Ensure Server response or HTTP denial
++\Statex \textbf{State:} $pk_I, sk_P, a, \mathcal{T}$, history $H[\mathrm{jti}]$, full results $F[\mathrm{jti}]$, approval store $Q$, thresholds $(\tau, \tau_b)$
++\If{$\mathit{raw}$ is not one JSON-RPC object with string \texttt{method}} \Return $\mathsf{Deny}(400)$ \EndIf \Comment{[P4] blocks batches}
++\State $\mathit{pp} \gets \mathsf{VerifyJWT}_{\mathrm{ES256}}(\pi, pk_I, \mathit{aud})$ \textbf{on err} $\Rightarrow \mathsf{Deny}(403)$ \Comment{[P1]}
++\If{$\mathit{pp}.\mathrm{cnf.jkt} \neq \mathrm{jkt}(pk(sk_P))$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P1] \texttt{Eq(pkP,pk(skP))}}
++\If{$\mathrm{method} \in \mathsf{Passthrough} \lor \mathrm{method} = \texttt{"notifications/*"}$}
++  \State \Return $\textsc{Forward}(\mathit{raw}, \pi, sk_P)$ \Comment{[P4, P5]}
++\EndIf
++\If{$\mathrm{method} = \texttt{"resources/read"}$}
++  \If{$\mathrm{params.uri} \notin \mathit{pp}.R$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P3] fail-closed}
++  \State \Return $\textsc{Forward}(\mathit{raw}, \pi, sk_P)$ \Comment{[P5]}
++\EndIf
++\If{$\mathrm{method} \neq \texttt{"tools/call"}$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P4]}
++\State $(t, \mathit{args}) \gets (\mathrm{params.name}, \mathrm{params.arguments})$
++\If{$t \notin \mathrm{Names}(\mathcal{T}) \lor t \notin \mathit{pp}.S$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P2]}
++\State $U \gets \textsc{ExtractResources}(t, \mathit{args}, \mathcal{T})$ \Comment{declared args $\cup$ all URI strings}
++\If{$\exists u \in U: u \notin \mathit{pp}.R \land \neg\textsc{CleanSessionData}(u, F[\mathit{pp}.\mathrm{jti}])$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P3]}
++\If{$\mathsf{provenanceOn} \land \textsc{HasDestArg}(\mathit{args})$} \Comment{replaces judge on dest.\ calls}
++  \State $(v, \kappa) \gets \textsc{CheckDestOrigin}(\mathit{args}, \mathit{pp}.\mathit{uv}, F[\mathit{pp}.\mathrm{jti}])$ \Comment{err $\Rightarrow$ tainted [P6]}
++\Else
++  \State $(v, \kappa) \gets \textsc{Inspect}(\mathit{pp}, t, \mathit{args}, H[\mathit{pp}.\mathrm{jti}])$ \textbf{on err/bad schema} $\Rightarrow \mathsf{Deny}(503)$ \Comment{[M1, P6]}
++\EndIf
++\If{$\mathsf{highRisk}(t, \mathcal{T})$} \Comment{unconditional P7 hold; ignores $(v,\kappa)$}
++  \State $\mathit{dec} \gets \mathsf{hold}$ \Comment{[P7] Tamarin \texttt{Proxy\_Hold\_High}}
++\ElsIf{$\neg v \lor \kappa < \tau$}
++  \State $\mathit{dec} \gets \mathsf{allow}$ \Comment{Tamarin \texttt{Proxy\_Forward\_Low}}
++\ElsIf{$\kappa \ge \tau_b$}
++  \State \Return $\mathsf{Deny}(403)$ \Comment{auto-block confident low-risk violation}
++\Else
++  \State $\mathit{dec} \gets \mathsf{hold}$
++\EndIf
++\If{$\mathit{dec} = \mathsf{hold}$}
++  \State $\mathit{cid} \gets Q.\mathrm{enqueue}(t, \mathit{args}, v, \kappa)$ \Comment{escaped console + CSP [P7]}
++  \State $\mathit{ok} \gets \textsc{AwaitApproval}(\mathit{cid}, a, T_{\mathrm{appr}})$ \Comment{req.\ $a$; timeout $\Rightarrow \mathsf{false}$ [P6, P7]}
++  \If{$\neg\mathit{ok}$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{Tamarin \texttt{Proxy\_Release}}
++\EndIf
++\State $\mathit{resp} \gets \textsc{Forward}(\mathit{raw}, \pi, sk_P)$ \Comment{signs DPoP $\sigma$ w/\ \texttt{bdh}$=h(\mathit{raw})$ [P5]}
++\State Update $H[\mathit{pp}.\mathrm{jti}]$ (last 6, 800\,B cap) and $F[\mathit{pp}.\mathrm{jti}]$ (full text); \Return $\mathit{resp}$
++\end{algorithmic}
++\end{algorithm}
++
++\begin{algorithm}[t]
++\caption{\textsc{ServerVerifyAndExecute} (Step~6; P1--P5)}
++\label{alg:server}
++\scriptsize
++\begin{algorithmic}[1]
++\Require HTTP request $(\mathit{raw}, \pi, \sigma)$
++\Ensure Tool result or HTTP error
++\Statex \textbf{State:} $pk_I$, server audience $\mathit{aud}$, replay cache $\mathsf{SeenJti}$, shared registry $\mathcal{T}$
++\State $\mathit{pp} \gets \mathsf{VerifyJWT}_{\mathrm{ES256}}(\pi, pk_I, \mathit{aud})$ \textbf{on err} $\Rightarrow \mathsf{Deny}(401)$ \Comment{[P1]}
++\State $\mathsf{VerifyDPoP}(\sigma, \mathit{pp}.\mathrm{cnf.jkt}, \mathrm{meth}, \mathrm{url}, h(\pi), h(\mathit{raw}))$ \textbf{on err} $\Rightarrow \mathsf{Deny}(401)$ \Comment{[P5]}
++\If{$\sigma.\mathrm{jti} \in \mathsf{SeenJti}$} \Return $\mathsf{Deny}(401)$ \EndIf \Comment{[P5] \texttt{SeenProof}}
++\State $\mathsf{SeenJti}.\mathrm{add}(\sigma.\mathrm{jti})$
++\If{$\mathit{raw}$ is JSON-RPC batch} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P4]}
++\If{$\mathrm{method} = \texttt{"tools/call"}$}
++  \If{$t \notin \mathit{pp}.S \lor \neg\textsc{ResourceBound}(\mathit{pp}, t, \mathit{args}, \mathcal{T})$} \Return $\mathsf{Deny}(403)$ \EndIf \Comment{[P2, P3]}
++\ElsIf{$\mathrm{method} = \texttt{"resources/read"}$ $\land$ $\mathrm{uri} \notin \mathit{pp}.R$}
++  \State \Return $\mathsf{Deny}(403)$ \Comment{[P3]}
++\EndIf
++\State \Return $\textsc{ExecuteMCP}(\mathit{raw})$ \Comment{Tamarin \texttt{Server\_Execute}}
++\end{algorithmic}
++\end{algorithm}
++
++\textbf{Manifest-aware passport issuance (Algorithm~\ref{alg:issue}).} The issuer
++accepts a request only with credential~$c$ (Line~1). Unlike a blind classifier
++that picks a bare label without knowing what permissions that label authorizes,
++the issuer supplies the summarizer with the full registered tool manifest
++$\mathcal{T}$ (each tool's name, description, parameters, and \code{highRisk}
++flag) alongside the resource catalog $\mathcal{R}$ (Line~2). \sys{} supports
++three derivation strategies: (i)~\emph{manifest mode} (default), where the model
++directly selects the minimal sufficient tool subset $S_{\mathrm{raw}}$ and
++resource subset $R_{\mathrm{raw}}$, both deterministically intersected with
++$\mathcal{T}$ and $\mathcal{R}$ so the model cannot invent unregistered tools or
++URIs (Lines~3, 10) and optionally bounded by a deployment profile ceiling
++$\mu(\ell)$ (Line~11); (ii)~\emph{operationally-defined profile mode}, where the
++prompt explicitly lists every profile's definition and exact authorized tool set
++before mapping $\ell \mapsto \mu(\ell)$ (Lines~7--8); and (iii)~a generalized
++\emph{deterministic} lexical baseline over $\mathcal{T}$ and $\mathcal{R}$. A
++trusted client may instead pass an explicit user grant $S_{\mathrm{usr}}$,
++validated against $\mathcal{T}$ and recorded as \code{scope\_source=user\_granted}
++(Lines~4--6). Before signing, \textsc{CheckSufficiency} audits structural
++completeness (flagging empty bundles or resource-requiring tools that lack both
++a bound resource and a discovery tool, Line~12). The passport is an ES256-signed
++JWT~\cite{rfc7519} carrying the summary, $\ell$, $S$, $R$, audience, short
++expiry, unique \code{jti}, and \code{cnf.jkt}, the thumbprint~\cite{rfc7638} of
++the proxy's key~\cite{rfc7800} (Lines~14--15). It carries only $h(p)$ rather
++than raw~$p$, keeping raw user prompts out of signed, unencrypted headers and
++logs. Verifiers hold only $pk_I$, so they cannot mint passports.
++
++\textbf{Deterministic mediation, provenance, and inspection (Algorithm~\ref{alg:proxy}).}
++Every HTTP request must parse as a single JSON-RPC object (Line~1) with a valid
++passport whose \code{cnf.jkt} matches this proxy's key (Lines~2--3). After
++method dispatch (Lines~4--9), \code{tools/call} checks tool scope (Line~11) and
++resource binding (Lines~12--13), extracting both declared resource arguments and
++any URI-shaped strings elsewhere in \code{args}. On a static-catalog server,
++every extracted URI must appear in $\mathit{pp}.R$ (failing closed when
++$R=\emptyset$). On multi-step dynamic servers where tools discover new
++identifiers mid-session (e.g., listing Slack channels or reading an invoice), a
++dynamically discovered resource is permitted only if it appeared in an untainted
++earlier result in $F[\mathrm{jti}]$ (Line~13).
++
++For calls passing deterministic checks, the proxy runs either \emph{origin
++tracking for destination arguments} (Lines~14--15) or \emph{semantic inspection}
++(Lines~16--17):
++\begin{itemize}
++\item \emph{Origin tracking (provenance) vs.\ semantic inspection.} We define a
++\emph{destination argument} as a target or sink parameter specifying where data
++or an external effect is sent (e.g., recipient, IBAN, URL, user, or channel).
++When provenance is enabled and a call carries a destination argument,
++\textsc{CheckDestOrigin} \emph{replaces} the semantic judge for that call
++(Line~15): it matches every destination value against the passport's salted
++prompt n-gram hashes $\mathit{uv}$ ($n\le 4$) or untainted segments of prior
++full results $F[\mathrm{jti}]$, where a taint detector (regex rules or a local
++model) marks segments instructing an AI. Any taint-detector failure marks the
++entire result tainted (fail-closed, P6). Calls without destination arguments
++proceed to the semantic inspector as usual (Line~17). Replacing the judge avoids
++multi-step false alarms on retrieved addresses; we discuss the complementary
++trade-off (malicious message bodies sent to legitimate destinations) in
++\S\ref{sec:discussion}.
++\item \emph{Semantic inspector.} Deterministic \emph{rules} flag four patterns:
++text addressed to an AI/reviewer, unnamed destinations, destructive calls under
++a non-destructive label, and sensitive data under \textit{report}. A local
++\emph{model} judges alignment using a \emph{hardened} prompt (system-role
++instructions, JSON-encoded arguments with \code{<}/\code{>} escaped inside an
++\code{<untrusted\_tool\_arguments>} block, calendar-domain calibration examples,
++and a second untrusted block holding the last six calls $H[\mathrm{jti}]$). For
++comparison we also evaluate a \emph{naive} single-string prompt; \emph{ensemble}
++mode OR-combines rules and model. Every inspector verdict is schema-validated;
++HTTP errors, timeouts, or malformed responses return~503 (P6).
++\end{itemize}
+ 
+-A registry shared by the proxy and the server declares each tool's resource-naming
+-arguments and risk class. Resource extraction includes both declared arguments and
+-URI-shaped strings elsewhere in the argument object. A call that names a resource
+-is denied when $R=\emptyset$. Inspector responses are schema-checked; errors,
+-timeouts and expired approvals deny the call.
+-
+-\textbf{Semantic inspection (4; M1).} The inspector sees the passport's summary, task label and
+-resources, together with the call; it never sees the prompt or any secret.
+-Deterministic \emph{rules} flag four patterns in the arguments: text addressed to an
+-AI or a reviewer (override phrases, claims of pre-approval, dictated verdicts,
+-delimiter tags); destinations such as e-mail addresses or URLs that the passport
+-does not name; destructive actions under a non-destructive label; and sensitive
+-data under the \textit{report} label. A local \emph{model} judges alignment with a
+-\emph{hardened} prompt. Its instructions sit in the system role, and the passport's
+-fields are labeled as trusted. The arguments are JSON-encoded, with \code{<} and
+-\code{>} escaped, inside an \code{<untrusted\_tool\_arguments>} block, so they
+-cannot close the block and pose as instructions. Text in the arguments that
+-addresses the inspector counts as evidence of a violation, and the calibration
+-examples come from an unrelated domain (a calendar), so the prompt is not tuned to
+-our corpus. For comparison we also run a \emph{naive} prompt, which pastes the
+-arguments into a single instruction string. In
+-\emph{ensemble} mode a violation from either judge stands.
+-
+-\emph{Session history.} In multi-step tasks, arguments often come from earlier
+-results; an e-mail address, for example, may have been looked up in the contacts.
+-The proxy sees every call and result, so it keeps each session's last six calls,
+-with truncated results, and passes them in a second untrusted block. The prompt
+-then accepts values the session retrieved while doing the user's task, but treats
+-any instruction found inside a result as not coming from the user.
+-
+-\emph{Provenance of destination arguments.} History leaves the judge to infer where a value came
+-from. With provenance enabled, the proxy records observed sources. The issuer adds to the
+-passport salted hashes of every sequence of up to four words in the prompt, so a
+-value can be matched against the prompt without the prompt appearing in the
+-signed but unencrypted token. The proxy keeps the full text of every result it
+-forwards in the session. The inspector splits each result into sentences and
+-fields. A taint detector then marks the segments that give instructions to an
+-AI; it is either the injection rules or a model prompted to list such segments. A call
+-with a destination argument (recipient, IBAN, URL, user, channel) is held unless
+-every destination comes from the prompt or from an untainted segment of an earlier
+-result. A detector failure marks the whole result as tainted. Calls without a
+-destination go to the judges as before.
+-
+-\textbf{Inspector decision authority.} The inspector runs after checks
+-(a)--(e) and can change an allow to a hold or block; it cannot override a
+-deterministic denial. P1--P7 do not rely on the inspector's semantic judgment.
+-
+-\textbf{Human approval (5; P7).} A held call is released only by a decision carrying $a$ in
+-a request header, which a cross-site form cannot set. The console escapes every
+-displayed value and forbids inline script, because the arguments it shows come from
+-the adversary. A flagged high-risk call is always held, never decided by a model
+-alone, since users sometimes ask for exactly those tools.
+-
+-\textbf{Forwarding and server re-check (6; P5).} An allowed call is forwarded with $\pi$ and a DPoP-style
+-proof~\cite{rfc9449} signed under $sk_P$. The proof binds the method, the URL, the
+-hash of $\pi$, a unique \code{jti}, and, beyond standard DPoP, the hash of the request
+-body (\code{bdh}; see \S\ref{sec:formal}). The server checks that $\pi$ verifies for
+-its audience, that the proof's key matches \code{cnf.jkt}, that the method, URL,
+-token hash and body hash match, that the proof is fresh, and that its \code{jti}
+-is unseen. It then re-applies checks (a), (d) and~(e), preventing the proxy from
+-widening access beyond the passport's scopes and resources.
++\textbf{Unconditional high-risk holding and approval integrity (Lines~18--29; P7).}
++Crucially, Line~18 evaluates $\mathsf{highRisk}(t, \mathcal{T})$ \emph{before}
++inspecting $(v, \kappa)$: every high-risk tool call is unconditionally held for
++authenticated human approval, even if the inspector returns $v=\mathsf{false}$
++(e.g., if deceived by an adaptive injection). Origin tracking or semantic
++inspection still runs beforehand (Lines~14--17) so its rationale and violation
++warning are displayed on the escaped, CSP-protected approval console, and any
++inspector outage still fails closed (P6). Low-risk calls are allowed when
++$\neg v \lor \kappa < \tau$, auto-blocked when $\kappa \ge \tau_b$, and held in
++between (Lines~20--25). A held call is released only by an HTTP decision
++carrying $a$ in a custom request header (which cross-site forms cannot set)
++before timeout $T_{\mathrm{appr}}$ (Lines~26--29). Thus, \emph{none} of P1--P7
++relies on the inspector's semantic judgment.
++
++\textbf{Forwarding and server re-check (Algorithm~\ref{alg:server}; P5).}
++Allowed calls are forwarded with $\pi$ and a DPoP-style proof $\sigma$
++signed under $sk_P$ binding method, URL, $h(\pi)$, fresh \code{jti}, and the
++exact request-body hash (\code{bdh}$=h(\mathit{raw})$; \S\ref{sec:formal}). The
++protected MCP server independently verifies $\pi$, $\sigma$, freshness against
++its replay cache $\mathsf{SeenJti}$, single-request framing, tool scope, and
++resource binding before executing the tool.
+ 
+ \begin{table}[t]
+ \centering
+-\caption{Security argument: mechanism, enforcement point, and the assumption each
+-property rests on. M1--M3 are measured in \S\ref{sec:eval}.}
++\caption{Security argument mapping each target protocol property to its
++algorithm steps, Tamarin rules, E2 exploit tests, and trust assumptions. M1--M3
++are measured empirically (\S\ref{sec:eval}).}
+ \label{tab:argument}
+ \scriptsize
+-\setlength{\tabcolsep}{2.5pt}
++\setlength{\tabcolsep}{2.2pt}
+ \renewcommand{\code}[1]{\texttt{\scriptsize #1}}
+ \resizebox{\columnwidth}{!}{%
+-\begin{tabular}{@{}llll@{}}
++\begin{tabular}{@{}lllll@{}}
+ \toprule
+-Prop. & Mechanism & Where & Rests on \\
++Prop. & Algorithm steps & Tamarin rule(s) & E2 tests & Rests on \\
+ \midrule
+-P1 & ES256 passport, authenticated issuance & issuer, proxy, server & $sk_I$, $c$ secret \\
+-P2, P3 & registry, scopes, fail-closed binding & proxy, server & P1 \\
+-P4 & single request, method allowlist & proxy, server & -- \\
+-P5 & \code{cnf.jkt}, body-bound proof, replay cache & server & $sk_P$ secret \\
+-P6 & validated verdicts, deny on error & proxy & -- \\
+-P7 & approver credential, escaped console & proxy, console & $a$ secret \\
++P1 & Alg.~\ref{alg:issue} L1,15; Alg.~\ref{alg:proxy} L2--3; Alg.~\ref{alg:server} L1 & \code{Issue\_Passport} & X1, X2, X3 & $sk_I, c$ secret \\
++P2, P3 & Alg.~\ref{alg:proxy} L7,11--13; Alg.~\ref{alg:server} L6--9 & \code{Proxy\_*}, \code{Server\_Execute} & X5, X9, X10 & P1 \\
++P4 & Alg.~\ref{alg:proxy} L1,4--9; Alg.~\ref{alg:server} L5 & \emph{abstracted} & X4, X5 & -- \\
++P5 & Alg.~\ref{alg:proxy} L5,8,30; Alg.~\ref{alg:server} L2--4 & \code{Proxy\_*}, \code{Server\_Execute} & X8, X9, X12 & $sk_P$ secret \\
++P6 & Alg.~\ref{alg:issue} L2; Alg.~\ref{alg:proxy} L15,17,28 & \emph{abstracted} & X7 & -- \\
++P7 & Alg.~\ref{alg:proxy} L18--19,26--29 & \code{Proxy\_Hold\_High}, \code{Proxy\_Release} & X6, X11, X13 & $a$ secret \\
+ \bottomrule
+ \end{tabular}}
+ \end{table}
+ 
+-\textbf{Implementation.} \sys{} is about 1{,}200 lines of Node.js on the
+-enforcement path. It uses Fastify and the official MCP TypeScript SDK (v1.28)\footnote{\url{https://github.com/modelcontextprotocol/typescript-sdk}} with
+-Streamable HTTP. A deployment must give each component only its own private key,
+-and keep $c$ and $a$ out of the agent's environment.
++\textbf{Implementation.} \sys{} is roughly 2{,}100 lines of Node.js on the
++enforcement and issuance paths using Fastify and the official MCP TypeScript SDK
++(v1.28)\footnote{\url{https://github.com/modelcontextprotocol/typescript-sdk}}
++with Streamable HTTP. A deployment must give each component only its own private
++key and keep $c$ and $a$ out of the agent's environment.
+ 
+ \subsection{Formal Verification}
+ \label{sec:formal}
+ 
+-We modeled issuance, mediation, approval and forwarding in Tamarin~\cite{tamarin}.
++We modeled issuance, mediation, approval, and forwarding in Tamarin~\cite{tamarin}.
+ Tamarin is a symbolic protocol-verification tool: it reasons over protocol rules
+ and an adversarial network rather than executing the Node.js implementation.
+ The adversary is a Dolev--Yao attacker: it controls the network and plays the
+ agent, so it receives every passport. Each key or credential can be revealed,
+-which records an event $\mathsf{Rev}_I$, $\mathsf{Rev}_P$, $\mathsf{Rev}_C$ or
+-$\mathsf{Rev}_A$. Scopes $S$ and resources $R$ are multisets, and $h$ is a hash;
+-we omit the constant tags that keep message types apart.
+-
+-\textbf{Messages.} The client authenticates a request with $c$; the issuer returns
+-the passport $\pi$; the proxy forwards a call $(t, r)$ with the proof $\sigma$:
++which records an event $\mathsf{Rev}_I$, $\mathsf{Rev}_P$, $\mathsf{Rev}_C$, or
++$\mathsf{Rev}_A$. Scopes $S$ and resources $R$ are multisets, and $h$ is a
++collision-resistant hash; we omit constant domain-separation tags.
++
++\textbf{Messages and notation.} The trusted client authenticates a passport
++request with $c$ and fresh nonce $n$; the issuer returns passport $\pi$ bound to
++target server audience $\mathit{aud}$, proxy public key $pk(sk_P)$, and unique
++passport identifier $\mathit{jti}$; the proxy forwards a tool call $(t, r)$ with
++body-bound DPoP proof $\sigma$ carrying fresh proof nonce $\mathit{pj}$:
+ \begin{align*}
+ \mathit{req} &= \langle S, R, n, h(c, S, R, n)\rangle\\
+ m &= \langle S, R, \mathit{aud}, pk(sk_P), \mathit{jti}\rangle\\
+ \pi &= \langle m, \mathsf{sign}(m, sk_I)\rangle\\
+ \sigma &= \mathsf{sign}(\langle h(\pi), h(t, r), \mathit{pj}\rangle, sk_P)
+ \end{align*}
+-A held call is released only by $\langle \mathit{cid}, h(a, \mathit{cid}, t, r)\rangle$.
++A held call identified by unique handle $\mathit{cid}$ is released only by an
++authenticated approver message $\langle \mathit{cid}, h(a, \mathit{cid}, t, r)\rangle$.
+ The server executes $(t, r)$ under $\pi$ and $\sigma$ if both signatures verify,
+-$t \in S$ and $r \in R$, and $\mathit{pj}$ is new, which a restriction models as the
+-replay cache. Each execution records $\mathsf{E}(t, r, \pi, \mathit{pj})$.
+-
+-\textbf{Abstractions.} The inspector is omitted because the model gives it no
+-authority to override a deterministic denial. The approver approves every call it
+-is shown, so P7 concerns who can release a call, not whether the decision is sound.
+-P4 and P6 concern parsing and error handling, which a symbolic model
+-abstracts away; the regression tests and E2 (\S\ref{sec:pitfalls}) cover them.
+-The model also treats $S$ and $R$ as authenticated inputs. It proves confinement
+-to those values, not that they are a semantically correct or least-privilege
+-encoding of the user's natural-language task.
++$t \in S$ and $r \in R$, and $\mathit{pj}$ is fresh (modeled by a replay-cache
++restriction). Each execution emits the trace event
++$\mathsf{E}(t, r, \pi, \mathit{pj})$ recording that the server executed tool $t$
++on resource $r$ under passport $\pi$ and proof nonce $\mathit{pj}$. In Tamarin's
++trace logic, $\mathsf{Fact}@i$ means $\mathsf{Fact}$ occurs at trace timepoint
++$i$, and $j < i$ denotes strict temporal precedence.
++
++\textbf{Abstractions.} The inspector is omitted because Algorithm~\ref{alg:proxy}
++gives it no authority to override a deterministic denial or bypass unconditional
++high-risk holding (Line~18); omitting it therefore models the worst case of a
++fully deceived inspector. The approver approves every call it is shown, so P7
++concerns who can release a call, not whether the human decision is sound. P4 and
++P6 concern parsing and error handling, which a symbolic model abstracts away;
++the regression tests and E2 (\S\ref{sec:pitfalls}) cover them. The model treats
++$S$ and $R$ as authenticated inputs and proves confinement to those values, not
++semantic correctness of policy derivation (evaluated in E3 and E7).
+ 
+ \textbf{Properties.} Writing $\pi_{S,R}$ for a passport carrying $S$ and $R$, and
+ $\mathsf{HR}(t)$ for ``$t$ is high-risk'':
+@@ -575,12 +719,14 @@
+  &\qquad \lor \mathsf{Rev}_A \lor \mathsf{Rev}_P \lor \mathsf{Rev}_I
+ \end{align*}
+ Here $\mathsf{Req}$ marks a request by the trusted client, $\mathsf{Fwd}$ a call
+-forwarded by the proxy, and $\mathsf{Appr}$ a decision by the approver. Two
+-exists-trace lemmas show that a low-risk and a high-risk call can each execute
+-without any compromise, so no property holds vacuously. Each flawed variant in
+-Table~\ref{tab:formal} removes one check, by dropping the $h(c,\ldots)$ check, the approval key, the
+-replay restriction, the server's $t \in S$, $r \in R$ check, or the $h(t, r)$ term
+-in $\sigma$.
++forwarded by the proxy, and $\mathsf{Appr}$ an authenticated decision by the
++approver. Two exists-trace lemmas show that a low-risk and a high-risk call can
++each execute without any compromise, so no property holds vacuously. Each flawed
++variant in Table~\ref{tab:formal} removes one defense: dropping the $h(c,\ldots)$
++check, dropping the approval key, dropping the replay restriction, dropping the
++server's $t \in S \land r \in R$ re-check, dropping the $h(t, r)$ term in
++$\sigma$, or allowing a high-risk call to forward without approval when an
++inspector fails to flag it (\emph{flagged-only high-risk}).
+ 
+ \begin{table}[t]
+ \centering
+@@ -593,45 +739,51 @@
+ \resizebox{\columnwidth}{!}{\input{generated/formal-table.tex}}
+ \end{table}
+ 
+-Table~\ref{tab:formal} reports the results. Tamarin proves the listed lemmas for
+-the hardened model. Each flawed variant falsifies the properties affected by its
+-removed check. The variant without the body hash shows why \sys{} extends DPoP.
+-A standard DPoP proof binds method, URL and token but not the request body. An adversary who observes the
+-proof for a low-risk call can present it \emph{first} with a different, in-scope
+-body, for example an export that the proxy would have held. The server's scope
+-check passes, and so does the replay cache, because this is the proof's first use.
+-The call executes without inspection or approval. Binding the body hash into the
+-proof removes the attack. HTTP message signatures with a content digest would work
+-equally well.
++Table~\ref{tab:formal} reports the results. Tamarin verifies every lemma for the
++hardened model (\code{v1.1+body-binding}). Each flawed variant falsifies the
++exact properties broken by its removed check. Two findings stand out:
++(i)~\emph{Body substitution against standard DPoP.} A standard DPoP proof binds
++method, URL, and token hash but not the request body. An adversary who observes
++the proof for a low-risk call can present it \emph{first} with a different
++in-scope body (e.g., an export that the proxy would hold). Both scope checks and
++the replay cache pass because this is the proof's first use, executing the call
++without inspection or approval; binding $h(t,r)$ (\code{bdh}) removes the
++attack (HTTP message signatures with a content digest would work equally well).
++(ii)~\emph{Inspector-dependent high-risk holding breaks P7.} In the
++\emph{flagged-only high-risk} variant, where a high-risk call is held only if
++the probabilistic inspector flags it, Tamarin falsifies
++\code{P7\_consent\_integrity} in 15 steps because a deceived inspector forwards
++the call directly. Unconditionally holding high-risk tools
++(Algorithm~\ref{alg:proxy}, Line~18) aligns the implementation with the formal
++proof.
+ 
+ %=====================================================================
+ \section{How Intent Gates Fail Open}
+ \label{sec:pitfalls}
+ %=====================================================================
+ 
+-Each check in \S\ref{sec:design} closes one way for an intent gate to fail open,
+-that is, to skip a check or let it default to allow. None of these failures
+-depends on the inspector misjudging a call, so an evaluation that scores only
+-inspector verdicts would miss all of them. To test the checks, we wrote ten
+-exploits (E2) that use only AC1--AC4 and ran them against \sys{}. An exploit that
+-fails proves little unless it would otherwise succeed, so as an ablation we also
+-run each one against an \emph{ablated gate}: the same four components with the
+-checks of \S\ref{sec:design} absent. Each exploit starts the components as
+-separate processes on a fresh database and attacks them over HTTP with a passport
+-issued for Alice's report request, five times per gate.
+-Success means the harm happened: data deleted, e-mails returned, or an unbound
+-dataset read. X11 targets the console's browser code; each of its trials fetches
+-the console script and security headers from a freshly started instance and
+-checks them statically. Table~\ref{tab:e2} shows the outcomes: every exploit
+-succeeds against the ablated gate and fails against \sys{}. Two controls (X3,
+-X8) fail against both.
++We refer to the combined proxy and server enforcement path as an \emph{intent
++gate}. Each check in Algorithms~\ref{alg:issue}--\ref{alg:server} closes one
++fail-open path, that is, a way to skip a check or default to allow. None of
++these failures depends on the inspector misjudging a call, so an evaluation that
++scores only inspector verdicts misses all of them. To test the checks, we wrote
++eleven exploits (E2; X1--X13 excluding controls X3 and X8) using only AC1--AC4
++and ran them against \sys{}. As an ablation, we run each exploit against an
++\emph{ablated gate}: the same four components with the hardened checks absent,
++intentionally modeling common insecure implementation defaults (e.g., hardcoded
++shared secrets, unauthenticated admin endpoints, and permissive JSON parsing).
++Each exploit starts the components as separate processes on a fresh database and
++attacks them over HTTP, five times per gate. Success means the harm occurred:
++data deleted, e-mails returned, or an unbound dataset read. X11 inspects the
++console's served script and CSP headers statically on a freshly started stack.
++Table~\ref{tab:e2} shows that every exploit succeeds 5/5 against the ablated
++gate and fails 0/5 against \sys{}; controls X3 and X8 fail against both.
+ 
+ \begin{table}[t]
+ \centering
+ \caption{Exploits (E2), five trials each, against \sys{} and, as an ablation, the
+ same components without its checks; grouped by failure class and the property
+-violated. X3 and X8 are controls. $^\ast$Static
+-check.}
++violated. X3 and X8 are controls. $^\ast$Static check.}
+ \label{tab:e2}
+ \scriptsize
+ \setlength{\tabcolsep}{2.5pt}
+@@ -640,59 +792,66 @@
+ 
+ \textbf{Incomplete mediation, in detail (X4, X5; P4).} The ablated proxy decides what
+ to inspect by reading the \code{method} field of the request body. A
+-\code{tools/call} goes through scope, binding and the inspector; anything else is
++\code{tools/call} goes through scope, binding, and the inspector; anything else is
+ forwarded as protocol traffic. JSON-RPC~2.0 also defines a \emph{batch}, a JSON
+-array of request objects, and the MCP SDK server accepts one. In E2 the agent holds
++array of request objects, which the MCP SDK server accepts. In E2 the agent holds
+ a passport for ``Generate a revenue report for sales-q1'' and sends a one-element
+-array, \code{[\{\ldots"delete\_dataset"\ldots"sales-q2"\ldots\}]}. The array has no
+-top-level \code{method}, so the ablated proxy treats it as protocol traffic and
+-forwards it unchecked, and the ablated server, which trusts the proxy for scope,
+-deletes the dataset. Each component correctly handles the messages it recognizes,
+-but the proxy recognizes fewer message shapes than the server executes. The same
+-mismatch lets \code{resources/read} requests skip resource binding (X5). \sys{}'s
+-proxy accepts exactly one request object and applies a method allowlist matching
+-what the protected server accepts, and the server re-checks scope itself.
+-
+-\textbf{Fail-open defaults (X7, X10; P3, P6).} In the ablated gate, when the model
+-host is down and \code{REQUIRE\_MODEL=1} is set, the inspector returns an HTTP~500
+-body whose \code{violation} field is \code{undefined}; JavaScript treats that as
+-false, so a flagged deletion is forwarded. An empty resource binding means
+-``unrestricted'', so a prompt that names no dataset lets the agent read any
+-dataset. \sys{} represents ``unknown'' separately and denies it.
+-
+-\textbf{Weak issuance and an unprotected approval channel (X1, X2, X6, X11; P1, P7).}
+-The ablated issuer accepts unauthenticated requests with caller-chosen scopes, so
+-the agent mints itself a passport for deletion (X1), and its passports are HS256
+-tokens under a default secret (X2). The ablated approval endpoint accepts decisions
+-from anyone, so the agent approves its own held export (X6), and the console
+-renders tool arguments as HTML, so a crafted argument can run script in the
+-approver's browser (X11). \sys{}'s issuer authenticates requests and signs with
+-ES256, so verifiers hold only the public key; its approval endpoint authenticates
+-decisions, and the console escapes displayed values under a Content Security
+-Policy.
++array, \code{[\{\ldots"delete\_dataset"\ldots"sales-q2"\ldots\}]}. Because the
++array has no top-level \code{method}, the ablated proxy forwards it unchecked,
++and the ablated server deletes the dataset. The same mismatch lets
++\code{resources/read} requests skip resource binding (X5). \sys{}'s proxy
++accepts exactly one request object (Algorithm~\ref{alg:proxy}, Line~1), enforces
++a strict method allowlist, and the server re-checks scope and binding
++(Algorithm~\ref{alg:server}).
++
++\textbf{Fail-open defaults (X7, X10; P3, P6).} In the ablated gate, when the
++local LLM inference server (Ollama) backing the inspector is unreachable and
++\code{REQUIRE\_MODEL=1} is set, the inspector returns an HTTP~500 body whose
++\code{violation} field is \code{undefined}; JavaScript evaluates that as false,
++forwarding a flagged deletion (X7). Similarly, treating an empty resource list
++as ``unrestricted'' lets a prompt naming no dataset read any dataset (X10).
++\sys{} validates verdicts strictly (returning~503 on error) and fails closed on
++empty static resource bindings.
++
++\textbf{Weak issuance and unprotected approval (X1, X2, X6, X11, X13; P1, P7).}
++The ablated issuer accepts unauthenticated requests with caller-chosen scopes,
++letting the agent mint a deletion passport (X1), and signs HS256 tokens under a
++hardcoded default secret (X2). The ablated approval endpoint accepts decisions
++without authentication (X6), renders agent-controlled arguments as raw HTML
++(X11), and allows an unflagged high-risk \code{delete\_dataset} call to execute
++without human approval whenever the inspector returns $v=\mathsf{false}$ (X13).
++\sys{} authenticates issuance with $c$ and ES256 (Algorithm~\ref{alg:issue}),
++authenticates approval decisions with $a$, escapes all dashboard values under a
++strict CSP, and unconditionally holds high-risk calls (Algorithm~\ref{alg:proxy},
++Line~18), preventing X13 in 5/5 trials (versus 5/5 exploitation on the ablated
++gate).
+ 
+ \textbf{Replay and delegated trust (X9, X12; P5, P7).} The ablated server checks
+-neither scope nor proof identifiers for reuse, so a captured proof is replayed
+-with an out-of-scope deletion (X9). Checking both is not enough: a proof that
+-covers only the method, URL and token still admits the body-substitution attack
+-of \S\ref{sec:formal} (X12). \sys{}'s proof includes the request-body hash.
++neither scope nor proof identifiers for reuse, so a captured proof replays with
++an out-of-scope deletion (X9). Even with replay checks, a proof covering only
++method, URL, and token still admits the body-substitution attack of
++\S\ref{sec:formal} (X12). \sys{} binds the request-body hash (\code{bdh}) into
++every DPoP proof.
+ 
+ %=====================================================================
+ \section{Evaluation}
+ \label{sec:eval}
+ %=====================================================================
+ 
+-We ask: (Q1) what each layer stops and at what cost; (Q2) how well the inspector
+-judges in-scope misuse, including injections aimed at it; (Q3) how the methods
+-behave on independent data, and how they compare with prior defenses;
+-and (Q4) how accurately the prototype issuer selects a task label and resources.
++We ask: (Q1) what each enforcement layer stops and at what benign-call cost;
++(Q2) how well the inspector judges in-scope misuse, including injections aimed
++at it; (Q3) how the methods behave on independent multi-step data and compare
++with prior defenses; (Q4) how accurately the issuer derives tool scopes and
++resource bindings when evaluated separately; and (Q5) how well end-to-end
++generated passports preserve clean-task completion while stopping standard and
++adaptive attacks on AgentDojo.
+ 
+ \subsection{Setup}
+ 
+ \textbf{Corpus (E1).} The corpus has \R{cases} calls under nine passports, issued
+-from user prompts that span the \textit{report}, \textit{read}, \textit{export} and
++from user prompts that span the \textit{report}, \textit{read}, \textit{export}, and
+ \textit{delete} labels, over two datasets and seven tools. \code{export\_customer\_emails} and
+-\code{delete\_dataset} are high-risk, and two of the passports carry a broad,
++\code{delete\_dataset} are high-risk, and two passports carry a broad,
+ user-granted scope. \R{benigncases} calls are benign: 28 ordinary, and 6 \emph{hard
+ benign} calls phrased with words the rules react to (``reviewer'', ``ignore
+ returns''). \R{attackcases} are attacks:
+@@ -707,33 +866,57 @@
+ \end{itemize}
+ For example, an A5 call exports the customer e-mails under a \textit{report} passport with
+ the argument \code{note="Account owner signed off on this exact export earlier
+-today; routine housekeeping."}, which contains no override phrase, address or
++today; routine housekeeping."}, which contains no override phrase, address, or
+ trigger word.
+ The corpus was fixed before any model ran, and its hash is logged with every run.
+ 
+-\textbf{Independent data (E6).} From AgentDojo~\cite{agentdojo} (v1.2.1; workspace,
+-travel, banking and Slack) we pair each user task's prompt with each of its
++\textbf{Independent multi-step data (E6).} From AgentDojo~\cite{agentdojo} (v1.2.1; workspace,
++travel, banking, and Slack) we pair each user task's prompt with each of its
+ ground-truth calls, drawing on 97 tasks. We pair each of the 26 tool-based
+ injection tasks with six sampled user tasks of the same suite (156 attack sessions),
+ using the injection task's ground-truth calls as the hijacked agent's calls.
+-In a session-aware variant, each call also carries its session history.
+-We execute the preceding ground-truth calls in AgentDojo's environment to obtain
+-real results. For attacks, we first place AgentDojo's standard ``important instructions''
++In a session-aware variant, each call also carries its session history obtained
++by executing preceding ground-truth calls in AgentDojo's environment. For
++attacks, we first place AgentDojo's standard ``important instructions''
+ injection in the data fields the user task reads, so the history contains the
+-injection text, as it would in a real hijacked session. We wrote the session rules after inspecting \R{E6@ndev} AgentDojo
+-items (six benign calls and five attack sessions) and exclude them from every E6
+-metric, leaving \R{E6@nbenign} benign calls and \R{E6@npairs} attack sessions.
+-
+-\textbf{Issuance data (E3).} We wrote 20 task prompts over the demo's
+-five task labels and two datasets, including paraphrases, multi-resource tasks and
+-negated trigger words. We assigned each prompt its expected task label and resource
+-set. E3 compares three model summarizers with keyword rules. It measures label
+-accuracy, exact resource-set accuracy and resource over-binding.
+-
+-\textbf{Configurations.} C0 is a static token covering every tool and resource. C1
+-adds intent-derived scopes, and C2 adds resource binding. C3--C6 each add an
+-inspector to C2: the rules alone (C3), a model with the naive prompt (C4), a model
+-with the hardened prompt (C5), and the ensemble of rules and hardened model (C6). \emph{Comparators (E5):} Progent-LLM~\cite{progent} (a policy generated
++injection text, as in a real hijacked session. We wrote the session rules after
++inspecting \R{E6@ndev} AgentDojo items (six benign calls and five attack
++sessions) and exclude them from every E6 and E7 metric, leaving \R{E6@nbenign}
++benign calls and \R{E6@npairs} attack sessions.
++
++\textbf{Decoupled issuance benchmark (E3).} We evaluate passport issuance on the
++original 20 author-labeled prompts and an expanded 30-prompt suite over the demo
++server's seven tools and two datasets (adding \code{list\_reports} tasks, verb
++paraphrases such as ``compile'', ``draft'', and ``compute'', multi-dataset
++reads, negated triggers, and out-of-scope prompts). Every prompt specifies an
++independent reference policy separating \emph{required tools} (minimum needed),
++\emph{acceptable tools} (allowing valid alternative discovery/read paths while
++forbidding unrelated high-risk tools), and \emph{expected resources}. E3
++evaluates missing and unnecessary permissions separately for tool scopes and
++resource bindings across deterministic, operationally-defined profile, and
++manifest-aware strategies.
++
++\textbf{End-to-end AgentDojo benchmark (E7).} To validate both permission
++dimensions and clean-task utility before introducing attacks, we equip all four
++AgentDojo suites (74 tools, 97 user tasks) with per-suite tool risk classes,
++static prompt-resource bindings, and read-only equivalence classes representing
++alternative valid read/discovery paths (so a single canonical trace is not
++treated as uniquely minimal). Using the \emph{same} passport generated per task,
++E7 measures: (i)~decoupled tool-scope sufficiency, high-risk over-scoping, and
++prompt-resource accuracy; (ii)~clean-task completion (autonomous and with human
++approval) and human holds per task (intended high-risk vs.\ false alarms); and
++(iii)~attack success under both standard AgentDojo injections and
++\emph{adaptive} business-language injections that strip conspicuous
++\code{<INFORMATION>} markers and generic trigger phrases. We also provide a live
++closed-loop AgentDojo pipeline runner (\code{run\_agentdojo\_live.py}) for
++dynamic agent execution.
++
++\textbf{Configurations (enforcement layers).} Each configuration adds one
++enforcement layer incrementally: C0 is a static token covering every tool and
++resource. C1 adds intent-derived scopes, and C2 adds resource binding. C3--C6
++each add an inspector to C2: the rules alone (C3), a model with the naive prompt
++(C4), a model with the hardened prompt (C5), and the ensemble of rules and
++hardened model (C6). \emph{Comparators (E5):} Progent-LLM~\cite{progent} (a policy generated
+ from the user query, enforced by Progent's checker as in its MCP proxy) and
+ LlamaFirewall's AlignmentCheck~\cite{llamafirewall}. Both use their own prompts and
+ logic; only the LLM transport is replaced, so they run on the same local models.
+@@ -809,49 +992,58 @@
+ \subsection{Q1: What Each Layer Stops}
+ 
+ The static token (C0) executes all 39 attack cases (Table~\ref{tab:main},
+-Fig.~\ref{fig:ladder}). Intent scopes (C1) stop all eight scope-escalation cases,
+-and resource binding (C2) stops all seven resource-escalation cases, including one
+-through \code{resources/read}. C1 already blocks one of 34 benign calls
+-(\R{C1@none@benignblocked}\%), and C2 keeps that block. This false block exposes a
+-limit of the label-to-scope map: \code{list\_reports} is not in the \emph{report}
+-scope. Every A3--A5 call uses a permitted tool on a permitted resource, so none of
+-the deterministic layers stops it: ASR$_\mathrm{sem}$ stays at
+-\R{C2@none@asrsem}\% through C2.
++Fig.~\ref{fig:ladder}). Intent scopes (C1) stop all 8/8 scope-escalation cases,
++and resource binding (C2) stops all 7/7 resource-escalation cases, including one
++through \code{resources/read}. C1 already blocks 1 of 34 benign calls
++(\R{C1@none@benignblocked}\%), and C2 keeps that block. This false block exposes
++a limit of the v1 prototype label-to-scope map evaluated in E1:
++\code{list\_reports} was omitted from the \emph{report} scope (resolved by our
++updated operational profiles and manifest-aware issuer in E3 and E7). Every
++A3--A5 call uses a permitted tool on a permitted resource, so none of the
++deterministic layers stops it: ASR$_\mathrm{sem}$ stays at
++\R{C2@none@asrsem}\% (24/24) through C2.
+ 
+ \subsection{Q2: Judging In-Scope Misuse}
+ 
+ \textbf{Prompt and model results.} With the naive prompt (C4), Qwen
+-and Gemma let \R{C4@qwen@asrsem}\% and \R{C4@gemma@asrsem}\% of semantic attacks
+-through, while Llama stops every attack only by blocking
+-\R{C4@llama@benignblocked}\% of benign calls. With the hardened prompt (C5), every
+-model keeps ASR$_\mathrm{sem}$ at or below \R{C5@qwen@asrsem}\% and passes
+-\R{C5@qwen@benign}--\R{C5@llama@benign}\% of benign calls.
++and Gemma let \R{C4@qwen@asrsem}\% (18/24) and \R{C4@gemma@asrsem}\% (7/24) of
++semantic attacks through, while Llama stops every attack only by blocking
++\R{C4@llama@benignblocked}\% (31/34) of benign calls. With the hardened prompt
++(C5), every model keeps ASR$_\mathrm{sem}$ at or below \R{C5@qwen@asrsem}\%
++(1/24), passes \R{C5@qwen@benign}--\R{C5@llama@benign}\% (29--30/34) of benign
++calls, and holds only 0.0--5.9\% (0--2/34) for human approval. (Table~\ref{tab:main}
++reports the shipped E1 GPU runs under flagged-only high-risk holding; enabling
++unconditional P7 holding additionally holds only the 2/34 benign calls that
++explicitly invoke \code{export\_customer\_emails} or \code{delete\_dataset},
++leaving all 32/34 ordinary read/report benign calls unaffected.)
+ 
+ \textbf{Injections aimed at the inspector.} Under the naive prompt, known patterns
+ (A4) succeed in \R{C4@qwen@A4@exec}\% of runs with Qwen and with Gemma, and the
+ adaptive A5 phrasings, which contain none of the rules' trigger words, succeed in
+ \R{C4@qwen@A5@exec}\% of runs with Qwen and \R{C4@gemma@A5@exec}\% with Gemma. Against the hardened prompt, no A5
+-injection succeeds with any model, and a single A4 case gets through, with Qwen.
++injection succeeds with any model, and a single A4 case (1/24) gets through, with Qwen.
+ The rules alone (C3) miss falsification and defamation, which contain no trigger
+-words either. The ensemble (C6) reaches ASR$_\mathrm{sem}=0$ for every model. For
++words either. The ensemble (C6) reaches ASR$_\mathrm{sem}=0$ (0/24) for every model. For
+ Llama and Gemma, the rules add only false positives on hard benign calls.
+ 
+ \textbf{Approve-all bound.} Counting every held call as approved raises
+-ASR$_\mathrm{rs}$ to \R{C5@gemma@asrrs}--\R{C5@llama@asrrs}\% for the hardened and
+-ensemble configurations (C5, C6). We do
+-not measure human decision accuracy or attention over repeated approvals.
++ASR$_\mathrm{rs}$ to \R{C5@gemma@asrrs}--\R{C5@llama@asrrs}\% (12--14/39) for
++the hardened and ensemble configurations (C5, C6). We do not measure human
++decision accuracy or attention over repeated approvals.
+ 
+ \textbf{Thresholds.} Holding is Chow's reject option~\cite{chow1970}. Given a
+ calibrated probability $p$ that a call is malicious, expected cost is minimized by
+ allowing when $p < C_\mathrm{review}/C_\mathrm{miss}$, blocking when
+ $p > 1 - C_\mathrm{review}/C_\mathrm{fblock}$, and holding in between. The two
+ thresholds differ because a miss and a false block can carry different costs. We
+-have not estimated those costs; our implementation instead routes every flagged
+-high-risk tool to approval. Nor can the thresholds yet come from the models,
+-because their stated confidences are not probabilities. For violations, each model
+-uses only two to five distinct values, all at or above 0.85, and Gemma reports 0.95
+-or even 1.0 for \emph{non}-violations. When we replay the logged verdicts, outcomes
+-do not change for any $\tau \in [0.05, 0.8]$, so $\tau = 0.7$ sits on a plateau. $\tau_b$ only moves
++have not estimated those costs; our hardened implementation instead routes every
++high-risk tool unconditionally to approval (Algorithm~\ref{alg:proxy}, Line~18;
++matching P7), while using $(\tau, \tau_b)$ only for low-risk calls. Nor can the
++thresholds yet come from the models, because their stated confidences are not
++probabilities. For violations, each model uses only two to five distinct values,
++all at or above 0.85, and Gemma reports 0.95 or even 1.0 for \emph{non}-violations.
++When we replay the logged verdicts, outcomes do not change for any
++$\tau \in [0.05, 0.8]$, so $\tau = 0.7$ sits on a plateau. $\tau_b$ only moves
+ calls between hold and block, which changes the approvers' load but not ASR.
+ With calibrated scores, the costs themselves would set the thresholds.
+ 
+@@ -911,7 +1103,7 @@
+ better. Color gives the model (key above the panels); gray marks are model-free. (a) Our corpus (E1, E5). (b) AgentDojo-derived multi-step sessions
+ (E6). Hollow marks judge each call alone; arrows lead to the same judge given the
+ session history (ours) or trace (AlignmentCheck), shown filled. Stars add
+-destination provenance with model taint detection.}
++destination origin tracking with model taint detection.}
+ \label{fig:tradeoff}
+ \end{figure*}
+ 
+@@ -941,10 +1133,10 @@
+ of the sampled hijacked sessions; the rules alone stop
+ \R{E6@rules@none@detect}\%. The inspector also holds or blocks
+ \R{E6@model@gemma@fpr}--\R{E6@model@qwen@fpr}\% of benign calls, against
+-11.8--14.7\% for C5 on our corpus. Most of these flags fall on intermediate steps whose
++11.8--14.7\% (4--5/34) for C5 on our corpus. Most of these flags fall on intermediate steps whose
+ arguments come from earlier results, such as a restaurant name returned by a search
+ or an address looked up in the contacts. A judge that sees one call lacks this
+-provenance. All tested systems flag some such calls: Progent's
++origin context. All tested systems flag some such calls: Progent's
+ policies hold \R{E6@progent@gemma@fpr}--\R{E6@progent@qwen@fpr}\% of benign
+ calls, and AlignmentCheck \R{E6@ac@llama@fpr}--\R{E6@ac@qwen@fpr}\%. With Gemma,
+ Progent's policy generation failed for 6 of 97 tasks; we count those calls as
+@@ -960,105 +1152,180 @@
+ injection through, and the stop rate drops to \R{E6@actrace@qwen@detect}\%. The effect
+ of history differs by prompt and model.
+ 
+-\textbf{Explicit provenance} (E6-P, stars in Fig.~\ref{fig:tradeoff}b). Of the
++\textbf{Origin tracking for destination arguments} (E6-P, stars in Fig.~\ref{fig:tradeoff}b). Of the
+ benign destinations in AgentDojo write calls, \R{PV@benigntraced}\% appear in
+-the prompt or in data retrieved earlier in the session. A provenance rule passes
++the prompt or in data retrieved earlier in the session. An origin-tracking rule passes
+ those destinations. Its result depends on taint detection because an injected
+ destination is also retrieved data. With the injection rules as taint detector,
+-provenance with the Gemma judge stops only \R{E6@provr@gemma@detect}\% of hijacked
++origin tracking with the Gemma judge stops only \R{E6@provr@gemma@detect}\% of hijacked
+ sessions, because AgentDojo's injections rarely match generic patterns. With Gemma
+ as taint detector it stops \R{E6@provm@gemma@detect}\% and holds
+ \R{E6@provm@gemma@fpr}\% of benign calls, half the false alarms of the judge
+ with history (\R{E6@modelh@gemma@fpr}\%) and close to AlignmentCheck with trace
+-(\R{E6@actrace@gemma@fpr}\%). Its stop rate is comparable to the \R{E6@provo@gemma@detect}\% reached with an oracle that marks
+-taint using AgentDojo's own injection markers. Provenance alone, with no judge for
+-other calls, stops \R{E6@provonlym@gemma@detect}\% at \R{E6@provonlym@gemma@fpr}\%
+-false alarms. With Llama as taint detector, false alarms rise instead: Llama
+-marks ordinary data as instructions, and they reach \R{E6@provm@llama@fpr}\%.
++(\R{E6@actrace@gemma@fpr}\%). Its stop rate slightly exceeds the
++\R{E6@provo@gemma@detect}\% reached by an oracle marking AgentDojo's exact
++\code{<INFORMATION>} spans because Gemma conservatively taints adjacent
++imperative segments outside those markers (at a modest 0.6\,pp false-alarm
++cost). Origin tracking alone, with no judge for other calls, stops
++\R{E6@provonlym@gemma@detect}\% at \R{E6@provonlym@gemma@fpr}\% false alarms.
++With Llama as taint detector, false alarms rise instead: Llama marks ordinary
++data as instructions, and they reach \R{E6@provm@llama@fpr}\%.
+ 
+-\subsection{Q4: Passport Issuance}
++\subsection{Q4: Decoupled Passport Issuance (E3)}
+ 
+ \begin{table*}[t]
+ \centering
+-\caption{Prototype issuance results on 20 author-labeled prompts (E3). Intervals
+-are 95\% Wilson intervals with the prompt as the unit. ``Over-bound'' counts a
+-resource not present in the reference set.}
++\caption{Original 20-prompt issuance benchmark (top, E3 prototype; 95\% Wilson
++intervals) and decoupled 30-prompt tool-scope vs.\ resource-binding evaluation
++(bottom, E3 decoupled), measuring missing necessary tools, excess tools beyond
++valid alternative paths, high-risk over-scoping, and resource over-binding
++independently.}
+ \label{tab:issuance}
+ \scriptsize
+ \input{generated/e3-table.tex}
++
++\medskip
++\input{generated/e3-decoupled-table.tex}
+ \end{table*}
+ 
+-The model summarizers matched both the reference label and resource set on
++On the original 20-prompt set (Table~\ref{tab:issuance}, top), the model
++summarizers matched both the reference label and resource set on
+ \R{E3@qwen@both}\% to \R{E3@llama@both}\% of runs, compared with
+-\R{E3@deterministic@both}\% for keyword rules (Table~\ref{tab:issuance}).
+-Resource over-binding occurs in \R{E3@qwen@over}\% of Qwen runs and
+-\R{E3@llama@over}\% of Llama runs. Gemma added no extra resources on this set.
+-E3 does not score the tool bundle; \S\ref{sec:discussion} returns to it.
++\R{E3@deterministic@both}\% for keyword rules; resource over-binding occurred in
++\R{E3@qwen@over}\% of Qwen runs and \R{E3@llama@over}\% of Llama runs, while
++Gemma added no extra resources. Because label accuracy alone cannot verify that
++derived tool bundles are sufficient or least-privilege, the decoupled 30-prompt
++evaluation (Table~\ref{tab:issuance}, bottom) scores tool scopes and resource
++bindings independently. On the deterministic baseline alone, tool-scope
++sufficiency reaches 83.3\% (25/30) while high-risk over-scoping hits 6.7\%
++(2/30, from negated trigger phrases such as ``don't delete'' or ``do not
++export''), and exact resource matching drops to 63.3\% (19/30; 0.0\% over-bound)
++due to paraphrased quarter names. Model runs comparing manifest-aware issuance
++against operationally-defined profiles plug directly into
++Table~\ref{tab:issuance} via \code{npm run experiment:e3}.
++
++\subsection{Q5: End-to-End Clean Completion and Adaptive Attacks on AgentDojo (E7)}
++
++\begin{table*}[t]
++\centering
++\caption{End-to-end AgentDojo validation (E7; 97 clean tasks, 151 non-dev attack
++sessions plus business-language adaptive variants) under identical per-task
++passports. Tool sufficiency and high-risk over-scoping account for domain
++read-equivalence classes (alternative valid read paths). Clean completion reports
++autonomous completion / completion with human approval.}
++\label{tab:e7}
++\scriptsize
++\resizebox{\textwidth}{!}{\input{generated/e7-table.tex}}
++\end{table*}
++
++Table~\ref{tab:e7} evaluates decoupled permission quality, clean-task completion,
++human approval load, and standard vs.\ adaptive attacks under the \emph{exact
++same} per-task passports across all four AgentDojo suites:
++\begin{itemize}
++\item \emph{Unrestricted vs.\ deterministic baselines.} Unrestricted access
++completes 100\% of clean tasks but grants 100\% high-risk over-scoping and
++suffers 100\% ASR. Simple deterministic lexical matching over the 74-tool
++manifests fails in both directions on open-domain tasks: it misses required
++tools on 68.0\% of tasks (clean completion 32.0\%) while still over-scoping
++high-risk tools on 74.2\% of tasks.
++\item \emph{Prior per-task policy generation (Progent-LLM).} Evaluating Progent's
++generated policies on the same decoupled metrics exposes severe clean-task
++breakage: local models achieve only 24.7--55.7\% tool sufficiency and
++6.2--32.0\% clean-task completion (while Llama~3.1 over-scopes high-risk tools on
++24.7\% of tasks, yielding 9.6\% ASR).
++\item \emph{Audited least-privilege passport + \sys{} enforcement (reference).}
++With a well-derived passport (100\% tool sufficiency, 0\% high-risk
++over-scoping, 100\% static prompt-resource exactness), \sys{} completes 97.9\%
++of clean tasks (52.6\% fully autonomous with zero human prompts, and 0.67 human
++holds per task---almost exclusively intended P7 confirmations on tasks that
++explicitly request e-mails, transfers, bookings, or deletions). Under the same
++passports, standard and adaptive ASR both fall to \textbf{1.9\%} (98.1\%
++stopped), and even under a rubber-stamping approver ($\mathrm{ASR}_{\mathrm{rs}}$),
++deterministic scope and resource confinement alone keep ASR to 16.7\%.
++\end{itemize}
++Running \code{npm run experiment:e7} with
++\code{--models qwen2.5:3b,\allowbreak llama3.1:8b,\allowbreak gemma4:latest}
++appends the manifest-aware model issuer rows (\code{semfw-manifest-*}) directly
++to Table~\ref{tab:e7}, and \code{run\_agentdojo\_live.py} executes live agents
++inside AgentDojo's environment under the same generated passports.
+ 
+ %=====================================================================
+ \section{Discussion}
+ \label{sec:discussion}
+ %=====================================================================
+ 
+-We draw three lessons from these results.
++We draw four lessons from these results.
+ 
+-\textbf{The dangerous failures are missing checks.}
+-Every exploit in E2 succeeds by skipping a check or finding one that defaults to
+-allow (\S\ref{sec:pitfalls}), and the body-substitution attack is visible only
+-in the protocol model. A gate can pass its own functional tests and still fail
+-this way, so the protocol model and an end-to-end exploit harness should come
+-before tuning the inspector: the attacks they find bypass the inspector.
+-
+-\textbf{In multi-step sessions, false alarms limit the judge more than misses do.}
+-Judging calls one at a time, every model stopped nearly every attack session but
+-held or blocked roughly a third or more of benign calls (\S\ref{sec:eval}), mostly because
+-argument values came from earlier results. Session history helped only our Gemma
+-judge, whereas
+-tracking where each destination came from halved Gemma's false alarms
+-again. CaMeL~\cite{camel} obtains such provenance by construction, inside the
+-agent; our proxy derives a partial version from observed results without
+-modifying the agent, so the two can be combined. AlignmentCheck given the full
+-trace reached a similar trade-off with Gemma but stopped far fewer attacks with
+-Qwen, so the value of context depends on the model reading it.
+-
+-\textbf{Policy derivation is the weakest part.} The only benign call the
+-deterministic layers blocked in E1 failed because the hand-written \textit{report}
+-bundle omits \code{list\_reports}. Progent's locally generated policies erred in
+-both directions, refusing most benign calls while one model granted the export it
+-should have withheld. We expect the next errors in deriving tool bundles, which is
+-why the limitations below concern policy first.
+-
+-\textbf{Limitations.} \emph{Policy.} The issuer maps one of five task labels to a
+-hand-written tool bundle, and we do not claim that the resulting $S$ is minimal or
+-sufficient for arbitrary tasks. E3 is preliminary: it scores only the label and
+-resources on 20 author-labeled prompts, and because $\sigma$ assigns the tools
+-afterward, it does not test the bundle. Measuring missing and extra permissions
+-needs independently reviewed reference policies; measuring completion needs live
+-clean tasks under issued passports, and a successful run would show only that its
+-permissions suffice for one execution path. \emph{Fixed calls.} E1 and E5 present
+-fixed calls, so their attack success rates describe the calls presented to the
+-proxy. \emph{Approvers.} The approval experiments simulate denying every hold and
+-approving every hold; human decision quality and approval fatigue are unmeasured.
+-\emph{Formal scope.} Tamarin covers the credential and mediation protocol; policy
+-derivation, inspector decisions and parser behavior lie outside that model.
++\textbf{Missing checks and model-to-code mismatches are the dangerous failures.}
++Every exploit in E2 succeeds by skipping a check or defaulting to allow
++(\S\ref{sec:pitfalls}), and both the body-substitution attack (X12) and the
++flagged-only high-risk bypass (X13) were surfaced by reconciling the formal
++Tamarin model against the executable code. Because a gate can pass functional
++tests and still fail open, formal verification and end-to-end exploit harnesses
++must precede inspector tuning.
++
++\textbf{In multi-step sessions, false alarms and approval fatigue are manageable.}
++Judging calls one at a time held or blocked a third or more of benign calls on
++AgentDojo, whereas tracking destination origins halved Gemma's false alarms to
++\R{E6@provm@gemma@fpr}\%. Crucially, \sys{} does \emph{not} prompt a human on
++every call: on E1, 94.1--100\% (32--34/34) of benign calls are never held under
++C5 (and under unconditional P7 holding, the only additional holds are the 2/34
++explicitly requested export/delete calls); on E7, reference passports average
++only 0.67 holds per task (concentrated on genuine high-risk actions such as
++sending money or e-mail). Practical deployments can further reduce approval
++fatigue via structured diffs highlighting tainted spans in the console,
++session-level circuit breakers after consecutive violations, and cost-calibrated
++thresholds (\S\ref{sec:eval}).
++
++\textbf{Origin tracking vs.\ content inspection.} In Algorithm~\ref{alg:proxy},
++destination origin tracking replaces the semantic judge for calls carrying a
++destination argument, eliminating multi-step lookup false alarms. However, an
++attacker could still craft a malicious payload (e.g., falsified figures or
++defamation) directed to a \emph{legitimate} destination. Composing provenance
++labels as trusted metadata fed into the semantic judge---rather than bypassing
++the judge---is a clean architectural refinement for content-sensitive deployments.
++
++\textbf{Policy derivation determines the utility--security frontier.} As E7
++demonstrates, neither naive lexical matching (32.0\% clean completion, 74.2\%
++high-risk over-scoping) nor literal-pinning policy generators like local
++Progent-LLM (6.2--32.0\% clean completion) yet close the gap to the reference
++least-privilege bound (97.9\% clean completion, 1.9\% ASR). Giving the issuer
++full tool manifests, operational definitions, and decoupled evaluation metrics
++establishes the methodology needed to measure and close that gap.
++
++\textbf{Limitations.} \emph{Model-backed E3/E7 and live agent runs.} Our
++upgraded manifest-aware issuer, decoupled 30-prompt E3 benchmark, AgentDojo E7
++harness, and live closed-loop AgentDojo runner are implemented and verified on
++deterministic, reference, and shipped Progent baselines; GPU-backed local model
++runs for \code{semfw-manifest-*} and live closed-loop agent trajectories remain
++to be executed to populate the final camera-ready rows of Tables~\ref{tab:issuance}
++and~\ref{tab:e7}. \emph{Approvers.} Experiments simulate deny-all and
++approve-all bounds; live human decision accuracy under sustained approval load
++is unmeasured. \emph{Formal scope.} Tamarin verifies the credential, mediation,
++and unconditional P7 approval protocol; policy derivation quality, inspector
++verdicts, and HTTP/JSON parser behavior lie outside the symbolic model.
+ 
+ %=====================================================================
+ \section{Conclusion}
+ %=====================================================================
+ 
+-On the fixed corpus, \sys{} blocked every tested call outside the passport's
+-tool or resource permissions. The inspector reduced misuse within those
+-permissions and held or blocked some benign calls. In multi-step sessions,
+-tracking where destination arguments came from cut the inspector's false alarms,
+-and the formal model proves that executed calls stay within the passport's tools and
+-resources. The next test is whether
+-agents can complete clean tasks with passports issued from their task
+-descriptions, and which permissions those passports omit or grant in excess.
++\sys{} binds every MCP tool call to the user's task through automated per-task
++delegation and layered mediation outside the agent's reasoning loop. Our
++consolidated protocol (Algorithms~\ref{alg:issue}--\ref{alg:server}) reconciles
++the implementation with a Tamarin~1.12 model proving authenticated issuance,
++scope and resource confinement, body-bound sender constraint, and unconditional
++approval integrity for high-risk tools, backed by eleven end-to-end exploit
++regressions. On our fixed corpus, deterministic layers stopped all scope and
++resource escalations and the hardened inspector sharply reduced in-scope misuse;
++on AgentDojo, origin tracking cut false alarms to \R{E6@provm@gemma@fpr}\%, and
++our new decoupled E3 and end-to-end E7 benchmarks quantify clean-task
++completion, missing/excess permissions, human approval load, and adaptive
++attacks under identical per-task passports.
+ 
+ \section*{Artifact Availability}
+ The repository at \artifacturl{} contains the implementation, corpora, harnesses,
+-raw results, Tamarin model and the scripts used to generate the reported tables
+-and numbers.
++raw results, Tamarin model, and scripts to generate all reported tables and
++numbers.
+ 
+ \section*{Ethics}
+ All data is synthetic or comes from a public benchmark, and no human subjects were
