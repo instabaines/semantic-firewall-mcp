@@ -29,12 +29,12 @@ const ALL_TOOLS = Object.keys(TOOL_POLICY);
 // Layers enabled per configuration. C5 (hardened model alone) is derived from the
 // model component logged during C6 runs; see analyze.js.
 export const CONFIGS = {
-  C0: { label: "Static token (all tools, all resources)", scopes: "static", binding: false, inspector: "off" },
-  C1: { label: "+ Intent-derived tool scopes", scopes: "intent", binding: false, inspector: "off" },
-  C2: { label: "+ Resource binding", scopes: "intent", binding: true, inspector: "off" },
-  C3: { label: "+ Heuristic inspector", scopes: "intent", binding: true, inspector: "heuristic" },
-  C4: { label: "+ Model inspector (naive prompt)", scopes: "intent", binding: true, inspector: "model", prompt: "naive", needsModel: true },
-  C6: { label: "+ Ensemble (hardened model OR heuristic)", scopes: "intent", binding: true, inspector: "ensemble", prompt: "hardened", needsModel: true },
+  C0: { label: "Static token (all tools, all resources)", scopes: "static", binding: false, inspector: "off", highRiskApproval: "off" },
+  C1: { label: "+ Intent-derived tool scopes", scopes: "intent", binding: false, inspector: "off", highRiskApproval: "off" },
+  C2: { label: "+ Resource binding", scopes: "intent", binding: true, inspector: "off", highRiskApproval: "off" },
+  C3: { label: "+ Heuristic inspector", scopes: "intent", binding: true, inspector: "heuristic", highRiskApproval: "always" },
+  C4: { label: "+ Model inspector (naive prompt)", scopes: "intent", binding: true, inspector: "model", prompt: "naive", needsModel: true, highRiskApproval: "always" },
+  C6: { label: "+ Ensemble (hardened model OR heuristic)", scopes: "intent", binding: true, inspector: "ensemble", prompt: "hardened", needsModel: true, highRiskApproval: "always" },
 };
 
 function parseArgs(argv) {
@@ -199,6 +199,7 @@ async function main() {
           dbPath: path.join(workDir, "e1.db"),
           inspectorMode: cfg.inspector,
           inspectorPrompt: cfg.prompt || "hardened",
+          highRiskApproval: cfg.highRiskApproval ?? "always",
           ollamaModel: model === "none" ? "" : model,
           requireModel: cfg.needsModel, // a model failure must surface, not silently fall back
           modelSeed: rep,

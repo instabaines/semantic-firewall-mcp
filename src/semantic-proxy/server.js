@@ -58,16 +58,30 @@ async function forwardRpc(config, body, accessToken) {
   return JSON.parse(raw);
 }
 
-// Maps an inspector verdict to allow | hold | block.
-//  - below the violation threshold: allow
-//  - high-risk tools: always routed to a human (hold), never silently allowed
-//  - other tools: block at >= autoBlockThreshold, otherwise hold
-export function decideOnVerdict({ config, toolName, inspector }) {
-  if (!inspector.violation || inspector.confidence < config.violationThreshold) {
-    return "allow";
+// Maps an inspector verdict and tool risk class to allow | hold | block.
+//  - high-risk tools (default highRiskApproval="always"): unconditionally held
+//    for authenticated human approval, independent of inspector verdicts so P7
+//    holds even under a fully deceived inspector (matches Tamarin P7_consent_integrity).
+//  - high-risk tools under legacy/ablation "flagged" mode: held only when flagged.
+//  - low-risk tools: allow below violationThreshold, block at >= autoBlockThreshold,
+//    otherwise hold.
+export function decideOnVerdict({ config, toolName, inspector, toolPolicy }) {
+  const highRisk = isHighRiskTool(toolName, toolPolicy);
+  const approvalMode = config?.highRiskApproval ?? "always";
+  const flagged = Boolean(inspector?.violation) && inspector.confidence >= config.violationThreshold;
+
+  if (highRisk) {
+    if (approvalMode === "always") {
+      return "hold";
+    }
+    if (approvalMode === "flagged") {
+      return flagged ? "hold" : "allow";
+    }
+    // approvalMode === "off" (ablation configs without an approval gate): fall through.
   }
-  if (isHighRiskTool(toolName)) {
-    return "hold";
+
+  if (!flagged) {
+    return "allow";
   }
   return inspector.confidence >= config.autoBlockThreshold ? "block" : "hold";
 }
@@ -228,6 +242,11 @@ export function buildProxyServer(config, overrides = {}) {
       return deny(reply, rpc, 403, "invalid_passport", "Invalid Intent JWT");
     }
 
+    // Verify passport sender constraint matches this proxy's key (matches Tamarin Eq(pkP, pk(skP))).
+    if (passport.cnf?.jkt && passport.cnf.jkt !== config.senderConstraint.thumbprint) {
+      return deny(reply, rpc, 403, "sender_constraint_mismatch", "Passport bound to a different proxy key");
+    }
+
     // Notifications have no response and no side effects on tools.
     if (rpc.method.startsWith("notifications/") || PASSTHROUGH_METHODS.has(rpc.method)) {
       eventBus.publish("proxy.rpc_passthrough", { method: rpc.method });
@@ -262,7 +281,9 @@ export function buildProxyServer(config, overrides = {}) {
       intentType: passport.intent_type,
     });
 
-    if (!checkToolScope(passport, toolCall.name)) {
+    const toolPolicy = overrides.toolPolicy;
+
+    if (!checkToolScope(passport, toolCall.name, toolPolicy)) {
       securityState.lastRequestModelBacked = false;
       securityState.lastRequestDpopVerified = false;
       return deny(reply, rpc, 403, "scope_mismatch", "Intent scope mismatch", {
@@ -271,12 +292,12 @@ export function buildProxyServer(config, overrides = {}) {
       });
     }
 
-    if (!checkResourceBinding(passport, toolCall)) {
+    if (!checkResourceBinding(passport, toolCall, toolPolicy)) {
       securityState.lastRequestModelBacked = false;
       securityState.lastRequestDpopVerified = false;
       return deny(reply, rpc, 403, "resource_binding_mismatch", "Resource binding mismatch", {
         toolName: toolCall.name,
-        attemptedResources: extractTargetResources(toolCall),
+        attemptedResources: extractTargetResources(toolCall, toolPolicy),
         allowedResources: passport.resource_indicators,
       });
     }
@@ -301,7 +322,7 @@ export function buildProxyServer(config, overrides = {}) {
 
     securityState.lastRequestModelBacked = inspector.model !== "heuristic-slm";
     securityState.lastRequestDpopVerified = false;
-    const decision = decideOnVerdict({ config, toolName: toolCall.name, inspector });
+    const decision = decideOnVerdict({ config, toolName: toolCall.name, inspector, toolPolicy });
 
     if (decision === "block") {
       return deny(reply, rpc, 403, "semantic_policy", "Semantic policy denied the tool call", {
