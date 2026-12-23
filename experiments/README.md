@@ -12,7 +12,7 @@ Everything needed to reproduce the evaluation. All scripts are plain Node.js
 | E5 | `comparators/run_comparators.py` | How do Progent-LLM policies and LlamaFirewall's AlignmentCheck do on the same corpus and models? | Yes |
 | E6 | `comparators/build_agentdojo_corpus.py`, `run-agentdojo-inspector.js`, `comparators/run_comparators.py --corpus agentdojo` | Do the results transfer to independent, multi-domain data? (AgentDojo-derived intent/call pairs) | Yes |
 | E6-P | `run-provenance.js` | Does tracking where destination arguments come from (prompt, retrieved data, injected text) reduce false alarms on multi-step sessions? | Taint detector `model` only |
-| — | `analyze.js` | Aggregates raw results into `results/summary/*.csv` and LaTeX tables in `results/generated/` | No |
+| — | `analyze.js` | Aggregates raw results into `results/summary/*.csv` (and, locally, LaTeX tables in `results/generated/`, which is not tracked) | No |
 
 ## Corpus
 
@@ -79,7 +79,7 @@ their order.
 - `results/raw/` — one JSONL row per case and run, with inspector verdicts; E2 JSON; run metadata (Node version, CPU, git HEAD, scenario hash, Ollama model digests)
 - `results/summary/` — aggregated CSVs (`e1-metrics.csv`, `e1-by-category.csv`, `e1-case-matrix.csv`, `e2-protocol.csv`, `e3-summarizer.csv`)
 - `results/logs/` — console logs of the reported runs
-- `results/generated/` — LaTeX tables, pgfplots data and number macros derived from the summaries
+- `results/generated/` — LaTeX tables, pgfplots data and number macros derived from the summaries; written by `analyze.js` and not tracked in git
 
 ## Notes on the reported run
 

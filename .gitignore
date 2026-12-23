@@ -27,3 +27,10 @@ experiments/legacy/v1.0/node_modules
 experiments/legacy/v1.0/.runtime/
 experiments/legacy/v1.0/data/
 experiments/results-reproduced/
+
+# Built paper PDFs/arXiv bundles and reviewer correspondence stay local
+output/
+review/
+# LaTeX tables, number macros and plot data are regenerated locally by analyze.js
+experiments/results/generated/
+experiments/results/cpu-reference/generated/
