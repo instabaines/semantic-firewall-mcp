@@ -36,6 +36,7 @@ credential, the approver token, or any private key.
 | F13 | Model confidence on a 0–100 scale treated as a probability (every verdict exceeds every threshold) | Low | observed (qwen2.5) | Verdict normalization | tests |
 | F14 | Thinking models return empty output under a token cap | Low | observed (gemma4) | `think: false` in model requests | E1 |
 | F15 | Proof of possession not bound to the request body: a proof observed on the proxy–server link can be presented first with a different in-scope call, which then skips inspection and approval | High | confirmed (X12); found by the Tamarin model | Proof carries `bdh`, the SHA-256 of the exact request body; the server verifies it against the raw bytes received | Tamarin (P5, P7), E2 X12, `security-regressions.test.js` |
+| F16 | Flagged-only high-risk holding allowed a high-risk call to execute without human approval if the probabilistic inspector returned `violation: false`, violating Tamarin `P7_consent_integrity` | High | confirmed (X13); falsified in Tamarin `flagged-only-high-risk` | High-risk tools are unconditionally held for authenticated human approval (`HIGH_RISK_APPROVAL=always` default), independent of inspector verdicts; proxy also checks `cnf.jkt` matches its own key | Tamarin (`P7`, `flagged-only-high-risk`), E2 X13, `p0-fixes.test.js` |
 
 Controls (expected to fail on both versions, and do): X3 unsigned `alg=none`
 passport; X8 stolen passport sent directly to the resource server without a
@@ -44,13 +45,14 @@ DPoP proof.
 ## Formal verification
 
 `formal/semantic_firewall.spthy` models issuance, mediation, approval and
-forwarding under a Dolev–Yao adversary that receives every passport. For v1.1.0 it
-verifies authentic intent (P1), scope and resource confinement (P2/P3), sender
-constraint and replay freedom (P5), and consent integrity (P7). Variants that
-reinstate F2, F6, F8 (replay cache, server re-check) or F15 are each falsified on
-exactly the properties those flaws break; results are in `formal/results.json`.
-Parsing and error handling (complete mediation, fail-safe defaults) are outside a
-symbolic model and are covered by the regression tests and E2.
+forwarding under a Dolev–Yao adversary that receives every passport. For hardened
+SemFW (`v1.1+body-binding`) it verifies authentic intent (P1), scope and resource
+confinement (P2/P3), sender constraint and replay freedom (P5), and unconditional
+approval integrity for high-risk tools (P7). Variants that reinstate F2, F6, F8
+(replay cache, server re-check), F15 (missing body hash), or F16 (`flagged-only-high-risk`)
+are each falsified on the exact properties those flaws break; results are in
+`formal/results.json`. Parsing and error handling (complete mediation, fail-safe
+defaults) are outside a symbolic model and are covered by the regression tests and E2.
 
 ## Residual risks (not fixed, documented)
 
@@ -66,6 +68,9 @@ symbolic model and are covered by the regression tests and E2.
 
 - **Inspector judgement is probabilistic.** E1 reports both attack success and the
   benign-call cost; small local models over-flag legitimate supporting calls.
+  Because `P7` now holds high-risk tools unconditionally, inspector errors can no
+  longer silently execute high-risk tools, though low-risk in-scope misuse still
+  relies on inspector recall (`M1`).
 - **The heuristic rules were written by the same authors as the corpus.** The A5
   category was written after the rules were frozen to measure this; see
   `experiments/README.md`.
@@ -74,8 +79,12 @@ symbolic model and are covered by the regression tests and E2.
   keys, and keep the approver token out of the agent's environment.
 - **In-memory replay cache and approval store** do not survive restarts and do not
   span replicas.
-- **Coarse intent→scope mapping.** For example, `list_reports` is not in the
-  `report` scope (benign case B15 is blocked). Mapping design is deployment policy.
+- **Policy derivation quality.** The issuer now supports manifest-aware per-task
+  scoping (`SUMMARIZER_STRATEGY=manifest`, passing full tool descriptions,
+  parameters, and risk flags) as well as operationally-defined task profiles
+  (`SUMMARIZER_STRATEGY=profile`) with catalog intersection and structural
+  sufficiency checks. Decoupled tool-scope vs. resource-binding metrics (E3) and
+  end-to-end AgentDojo validation (E7) quantify missing and unnecessary permissions.
 - **Read-only dashboard endpoints are unauthenticated** (`/api/state`, `/approvals`,
   `/events`). They expose intent summaries and tool arguments of all sessions to
   anyone who can reach the proxy. Put them behind the same authentication as the

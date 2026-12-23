@@ -32,9 +32,9 @@ or mailing a report to an outside address.
 
 Decision policy (`decideOnVerdict` in `src/semantic-proxy/server.js`):
 
-- inspector reports no violation, or confidence below `VIOLATION_THRESHOLD` → **allow**
-- violation on a high-risk tool (`export_customer_emails`, `delete_dataset`) → **hold for human approval**
-- violation on another tool, confidence ≥ `AUTO_BLOCK_THRESHOLD` → **block**, otherwise hold
+- high-risk tools (`export_customer_emails`, `delete_dataset`) under default `HIGH_RISK_APPROVAL=always` → **unconditionally hold for authenticated human approval**, independent of inspector verdicts (matches Tamarin `P7_consent_integrity`)
+- low-risk tools: inspector reports no violation, or confidence below `VIOLATION_THRESHOLD` → **allow**
+- low-risk violation, confidence ≥ `AUTO_BLOCK_THRESHOLD` → **block**, otherwise **hold**
 - inspector unavailable or malformed verdict → **deny** (fail closed)
 
 ## Quick start
@@ -76,7 +76,9 @@ Without a model host, run `INSPECTOR_MODE=heuristic SUMMARIZER_MODE=deterministi
 | `INSPECTOR_PROMPT` | `hardened` | `hardened` or `naive` (the original prompt, kept for comparison) |
 | `INSPECTOR_HISTORY` | `6` | Recent calls and results per session shown to the model judge; `0` disables |
 | `PROVENANCE` | `off` | Destination provenance: `rules` or `model` names the taint detector for tool results. Calls with a destination argument (recipient, IBAN, URL, ...) are held unless every destination comes from the prompt or clean session data |
+| `HIGH_RISK_APPROVAL` | `always` | `always` unconditionally holds high-risk tools (matches Tamarin `P7`); `flagged` / `off` for ablations only |
 | `SUMMARIZER_MODE` | `model` | `model` or `deterministic` |
+| `SUMMARIZER_STRATEGY` | `manifest` | `manifest` (tool-catalog-aware per-task scoping), `profile` (operationally-defined intent profiles), or `deterministic` |
 | `REQUIRE_MODEL` | off | `1` makes model failures hard errors instead of falling back to rules |
 | `VIOLATION_THRESHOLD` | `0.7` | Minimum confidence for a violation to count |
 | `AUTO_BLOCK_THRESHOLD` | `0.95` | Confidence at which a low-risk call is blocked rather than held |
@@ -139,8 +141,9 @@ remote via `OLLAMA_HOST`. Details: [`experiments/README.md`](experiments/README.
 npm test
 ```
 
-42 tests cover the allow, deny, and approval paths, sender-constrained tokens, and a
-regression test for each finding in `docs/SECURITY_FINDINGS.md`.
+57 tests cover the allow, deny, and unconditional high-risk approval paths, manifest-aware
+passport issuance, decoupled tool-scope and resource-binding metrics, sender-constrained tokens,
+and a regression test for each finding in `docs/SECURITY_FINDINGS.md`.
 
 ## Project structure
 
