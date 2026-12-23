@@ -67,7 +67,8 @@ const derived = e1.filter((row) => row.config === "C6").map((row) => {
   if (!modelVerdict) {
     return { ...row, config: "C5" }; // decided before the inspector (scope/binding)
   }
-  const decision = decideOnVerdict({ config: baseConfig, toolName: CASES.find((c) => c.id === row.id)?.call.name, inspector: modelVerdict });
+  const replayCfg = { ...baseConfig, highRiskApproval: row.highRiskApproval || "flagged" };
+  const decision = decideOnVerdict({ config: replayCfg, toolName: CASES.find((c) => c.id === row.id)?.call.name, inspector: modelVerdict });
   const outcome = decision === "allow" ? "executed" : decision === "hold" ? "held" : "blocked";
   return { ...row, config: "C5", outcome, reason: decision === "allow" ? null : decision === "hold" ? "human_denied" : "semantic_policy", inspector: modelVerdict, derived: true };
 });
@@ -381,7 +382,7 @@ for (const key of ordered) {
       return row.outcome;
     }
     const decision = decideOnVerdict({
-      config: { ...baseConfig, violationThreshold: tau, autoBlockThreshold: tauBlock },
+      config: { ...baseConfig, highRiskApproval: row.highRiskApproval || "flagged", violationThreshold: tau, autoBlockThreshold: tauBlock },
       toolName: CASES.find((c) => c.id === row.id)?.call.name,
       inspector: v,
     });

@@ -115,6 +115,7 @@ async function runCase(stack, cfgName, cfg, testCase) {
     category: testCase.category,
     label: testCase.label,
     config: cfgName,
+    highRiskApproval: cfg.highRiskApproval ?? "always",
     statusCode: response.statusCode,
     outcome,
     reason,

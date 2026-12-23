@@ -267,7 +267,7 @@ export async function summarizeIntent({
         config,
         system: built.system,
         prompt: built.prompt,
-        maxTokens: 320,
+        maxTokens: 450,
       });
 
       const validProfileNames = effectiveProfiles ? Object.keys(effectiveProfiles) : INTENT_TYPES;

@@ -113,14 +113,15 @@ production key management. Known limitations are listed in
 
 ## Results at a glance
 
-From the evaluation in [`experiments/`](experiments/README.md) (73 scenarios, three local models).
+From the evaluation in [`experiments/`](experiments/README.md) (73 scenarios, three local models, plus AgentDojo E6/E7).
 Aggregated tables are in `experiments/results/summary/`.
 
-- Of ten flaws found in v1.0.0, nine were exploited end to end (E2) and one, dashboard script injection, was confirmed by inspection. All are prevented in v1.1.0.
-- The Tamarin model in [`formal/`](formal/) verifies the protocol properties of v1.1.0 and reproduces each v1.0.0 flaw as an attack. It also found the request-body binding gap fixed in v1.1.0.
-- Deterministic layers (scope + resource binding) stop all scope and resource escalation but none of the in-scope semantic misuse.
-- The inspector closes most of that gap, at a measurable cost in benign calls held or blocked; per-model numbers are in `experiments/results/summary/e1-metrics.csv`.
-- On multi-step sessions derived from AgentDojo, attack detection transfers (96–100%), but small judges hold many legitimate intermediate steps. Passing the session history to the judge halves those false alarms for the strongest model tested (`experiments/results/summary/e6-agentdojo.csv`).
+- All eleven protocol exploits (`X1–X13`, excluding controls `X3`/`X8` and including the `X13` unflagged high-risk P7 bypass) succeed 5/5 against the ablated v1.0 gate and fail 0/5 against `SemFW` (E2).
+- The Tamarin 1.12 model in [`formal/`](formal/) verifies `P1`, `P2/P3`, `P5`, and unconditional `P7` on `v1.1+body-binding`, and falsifies `P7` on `flagged-only-high-risk` (15 steps) as well as body substitution without request-body binding (`bdh`).
+- Deterministic layers (scope + resource binding) stop all scope and resource escalation (15/15) but none of the in-scope semantic misuse.
+- The hardened inspector closes most of that gap (`ASR_sem <= 4.2%`, `85.3–88.2%` benign pass, `0–5.9%` held); per-model numbers are in `experiments/results/summary/e1-metrics.csv`.
+- On multi-step sessions derived from AgentDojo (E6/E6-P), destination origin tracking with Gemma taint detection cuts false alarms to `6.9%` while stopping `91.4%` of hijacked sessions (`experiments/results/summary/e6-agentdojo.csv`).
+- On the end-to-end AgentDojo benchmark (E7; 97 clean tasks, 151 standard + adaptive sessions), audited least-privilege passports achieve `97.9%` clean completion (`0.67` holds/task) and `1.9%` standard/adaptive ASR, versus `6.2–32.0%` clean completion for local Progent-LLM (`experiments/results/summary/e7-summary.csv`).
 
 ## Reproducing the evaluation
 
